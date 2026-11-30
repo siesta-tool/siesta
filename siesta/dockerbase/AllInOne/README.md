@@ -7,9 +7,9 @@ Apache Spark. This image runs the whole stack in **one container**:
 |---|---|---|
 | Siesta API (FastAPI) | `SIESTA_API_PORT` | 8000 |
 | Spark application UI (the API's driver) | `SIESTA_SPARK_UI_PORT` | 4040 |
-| Spark master (RPC, for external workers) | `SIESTA_SPARK_MASTER_PORT` | 7077 |
-| Spark master web UI | `SIESTA_SPARK_MASTER_UI_PORT` | 8080 |
-| Spark worker web UI | `SIESTA_SPARK_WORKER_UI_PORT` | 8081 |
+| Spark master (RPC, for external workers) — standalone mode only | `SIESTA_SPARK_MASTER_PORT` | 7077 |
+| Spark master web UI — standalone mode only | `SIESTA_SPARK_MASTER_UI_PORT` | 8080 |
+| Spark worker web UI — standalone mode only | `SIESTA_SPARK_WORKER_UI_PORT` | 8081 |
 | MinIO S3 API | `SIESTA_MINIO_PORT` | 9000 |
 | MinIO web console | `SIESTA_MINIO_CONSOLE_PORT` | 9001 |
 
@@ -21,6 +21,17 @@ default, not even the API.
 All data (MinIO objects, Spark scratch space, `output/`) lives in the `/data` volume.
 The Spark jars (Delta Lake, S3) are baked in, so the container needs no internet access
 at runtime.
+
+## Spark mode
+
+`SIESTA_SPARK_MODE` picks how Spark runs:
+
+- `local` (default): Spark runs inside the API process (`local[*]`, every CPU the container
+  may use). No master or worker daemons, so it starts faster and needs less memory. Only
+  `SPARK_DRIVER_MEMORY` and `SPARK_SHUFFLE_PARTITIONS` apply; cap CPUs with `docker run --cpus`.
+- `standalone`: the container also runs a Spark master and worker, and the API submits work
+  to them. Use it to size executors explicitly or to add
+  [external workers](#external-spark-workers-distributed-execution).
 
 ## Quick start
 
@@ -60,21 +71,23 @@ docker compose up -d
 
 | Variable | Default | Description |
 |---|---|---|
-| `SIESTA_*_PORT` | unset | See the table above. Ports must be distinct. |
+| `SIESTA_SPARK_MODE` | `local` | `local` or `standalone`, see [Spark mode](#spark-mode). |
+| `SIESTA_*_PORT` | unset | See the table above. Ports must be distinct. Master/worker port variables are ignored in local mode. |
 | `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | `minioadmin` / `minioadmin` | Storage credentials, also used by Siesta (password ≥ 8 characters). **Change them.** |
-| `SPARK_WORKER_CORES` | `4` | Cores the in-container Spark worker offers. |
-| `SPARK_WORKER_MEMORY` | `8g` | Memory the worker offers to executors. |
-| `SPARK_DAEMON_MEMORY` | `1g` | Heap of the Spark master and worker daemons. |
-| `SPARK_DRIVER_MEMORY` | `4g` | Heap of the API's Spark driver. |
-| `SPARK_EXECUTOR_CORES` / `SPARK_EXECUTOR_MEMORY` | `2` / `3g` | Size of each executor. |
-| `SPARK_EXECUTOR_MEMORY_OVERHEAD` | `512m` | Off-heap memory per executor. |
-| `SPARK_CORES_MAX` | unset | Cap on total cores used by Siesta. |
+| `SPARK_WORKER_CORES` | `4` | Cores the in-container Spark worker offers (standalone). |
+| `SPARK_WORKER_MEMORY` | `8g` | Memory the worker offers to executors (standalone). |
+| `SPARK_DAEMON_MEMORY` | `1g` | Heap of the Spark master and worker daemons (standalone). |
+| `SPARK_DRIVER_MEMORY` | `4g` | Heap of the API's Spark driver. In local mode, all Spark work runs here. |
+| `SPARK_EXECUTOR_CORES` / `SPARK_EXECUTOR_MEMORY` | `2` / `3g` | Size of each executor (standalone). |
+| `SPARK_EXECUTOR_MEMORY_OVERHEAD` | `512m` | Off-heap memory per executor (standalone). |
+| `SPARK_CORES_MAX` | unset | Cap on total cores used by Siesta (standalone). |
 | `SPARK_SHUFFLE_PARTITIONS` | unset | Fixed `spark.sql.shuffle.partitions` / `spark.default.parallelism`. |
 | `SPARK_DRIVER_HOST` | unset | Address external executors use to reach the driver. When set, the driver binds to `0.0.0.0`. |
 | `SPARK_DRIVER_PORT` / `SPARK_BLOCKMANAGER_PORT` | unset (random) | Fixed driver ports, so they can be published. |
 | `SIESTA_CONFIG_OVERRIDE` | unset | Path to a mounted JSON file merged into the Siesta system config (e.g. `s3_endpoint`, `spark_master`). `s3_access_key`, `s3_secret_key` and `api` are managed by the container and ignored. |
 
-Rough memory need with the defaults: 4g driver + 8g worker + 2g daemons + ~1g other, about 15 GB.
+Rough memory need with the defaults: about 5 GB in local mode (4g driver + ~1g other); in
+standalone mode 4g driver + 8g worker + 2g daemons + ~1g other, about 15 GB.
 
 Invalid settings (bad or clashing port, short password) stop the container at startup
 with an error in the logs.
@@ -83,7 +96,7 @@ with an error in the logs.
 
 You can add Spark workers on other machines to the in-container master:
 
-1. Set and publish `SIESTA_SPARK_MASTER_PORT`, `SPARK_DRIVER_PORT` and `SPARK_BLOCKMANAGER_PORT`,
+1. Set `SIESTA_SPARK_MODE=standalone`. Set and publish `SIESTA_SPARK_MASTER_PORT`, `SPARK_DRIVER_PORT` and `SPARK_BLOCKMANAGER_PORT`,
    and set `SPARK_DRIVER_HOST` to this host's address as seen by the workers.
 2. Expose MinIO (`SIESTA_MINIO_PORT`). Using `SIESTA_CONFIG_OVERRIDE`, set `s3_endpoint` to
    an address the remote executors can resolve (e.g. `http://<this-host>:<port>`).

@@ -99,6 +99,12 @@ python3 main.py --config config/siesta.config.json query --query_config config/q
 - `config/mining.config.json`: mining categories, thresholds, output path.
 - `config/query.config.json`: method and query payload.
 
+`spark_master` selects how Spark runs:
+
+- `local[*]` (the default, also when the key is absent) or `local[N]`: Spark runs inside the
+  Siesta process, on all or N cores.
+- `spark://host:port`: Siesta connects to that Spark standalone cluster.
+
 ## Docker (recommended for full stack)
 
 Start API and dependencies:
@@ -126,9 +132,10 @@ This starts:
 
 ### Spark: default vs. distributed execution
 
-By default, `docker-compose.yml` runs Spark standalone on a single host: `spark-master` plus
+`docker-compose.yml` starts a Spark standalone cluster on a single host: `spark-master` plus
 `spark-worker`/`spark-worker2`, each with 12 cores / 12G (override via `SPARK_WORKER_CORES` /
-`SPARK_WORKER_MEMORY`).
+`SPARK_WORKER_MEMORY`). `siesta-api` only submits work to it when `spark_master` in its config is
+`spark://spark-master:7077`; with `local[*]` (the default) Spark runs inside the API container.
 
 `sparkManager.py` resolves each Spark setting in this order: key in the `SIESTA_CONFIG` JSON →
 `SPARK_*` env var → built-in default. With the default `config/siesta.docker.config.json`:
@@ -147,15 +154,16 @@ node labels, image registry setup and the deploy command
 
 ### All-in-one image (`balaktsis/siesta`)
 
-A single image with the Siesta API, Spark master + worker and MinIO, for running Siesta without
+A single image with the Siesta API, Spark and MinIO, for running Siesta without
 cloning the repository:
 
 ```bash
 docker run -d --name siesta -e SIESTA_API_PORT=8000 -p 8000:8000 -v siesta-data:/data balaktsis/siesta:latest
 ```
 
-Each service is exposed only if its `SIESTA_*_PORT` variable is set. The same `SPARK_*` sizing
-and distributed-execution variables apply. See
+Each service is exposed only if its `SIESTA_*_PORT` variable is set. Spark runs in local mode
+inside the API process by default; `SIESTA_SPARK_MODE=standalone` also starts an in-container
+Spark master and worker, and then the same `SPARK_*` sizing and distributed-execution variables apply. See
 [`siesta/dockerbase/AllInOne/README.md`](siesta/dockerbase/AllInOne/README.md) for configuration,
 the compose example and how to build and push the image.
 

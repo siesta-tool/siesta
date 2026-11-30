@@ -25,7 +25,11 @@ class SystemConfig(BaseModel):
     empty_namespace: bool = Field(False, description="Clear the storage namespace on startup")
     enable_streaming: bool = Field(True, description="Enable Kafka streaming support")
     enable_timing: bool = Field(True, description="Log execution timing for timed operations")
-    spark_master: str = Field("spark://localhost:7077", description="Spark master URL")
+    spark_master: str = Field(
+        "local[*]",
+        description="Spark master URL: local[*] / local[N] runs Spark inside the Siesta process; "
+                    "spark://host:port connects to a Spark standalone cluster",
+    )
     spark_app_name: str = Field("SiestaFramework", description="Spark application name")
     kafka_bootstrap_servers: str = Field("localhost:9092", description="Kafka bootstrap servers")
     raw_events_dir: str = Field("raw_events", description="Directory for raw streaming events")

@@ -229,11 +229,9 @@ class S3Manager(StorageManager):
     def _resolve_kafka_servers(self) -> str:
         # Resolve Kafka address based on Spark deployment mode
         kafka_servers = self.config.get("kafka_bootstrap_servers", "localhost:9092")
-        spark_master = self.config.get("spark_master", "local[*]")
-        
         # If using remote Spark cluster (Docker), use Docker bridge IP for Kafka
         # This IP is accessible from BOTH the host (driver) and Docker containers (executors)
-        if spark_master.startswith("spark://"):
+        if SparkManager.get_spark_mode(self.config) == "standalone":
             if "localhost" in kafka_servers or "127.0.0.1" in kafka_servers:
                 try:
                     bridge_ip = SparkManager.get_docker_bridge_ip()

@@ -5,7 +5,7 @@
   "s3_secret_key": "minioadmin",
   "s3_endpoint": "http://minio:9000",
   "s3_region": "us-east-1",
-  "spark_master": "spark://spark-master:7077",
+  "spark_master": "local[*]",
   "spark_app_name": "SiestaFramework",
   "spark_driver_memory": "12g",
   "spark_executor_memory": "10g",

@@ -1,6 +1,7 @@
 #!/bin/bash
-# Start the Siesta API once MinIO and the Spark master are up.
-# SIESTA_MINIO_ADDR / SIESTA_MASTER_ADDR (host:port) are set by supervisord.conf.
+# Start the Siesta API once MinIO (and, in standalone Spark mode, the Spark master) are up.
+# SIESTA_MINIO_ADDR / SIESTA_MASTER_ADDR (host:port) are set by supervisord.conf;
+# SIESTA_MASTER_ADDR only in standalone mode.
 set -euo pipefail
 
 wait_for() {
@@ -16,7 +17,9 @@ wait_for() {
 }
 
 wait_for minio        "curl -fsS -o /dev/null http://${SIESTA_MINIO_ADDR}/minio/health/live"
-wait_for spark-master "exec 3<>/dev/tcp/${SIESTA_MASTER_ADDR%:*}/${SIESTA_MASTER_ADDR##*:}"
+if [[ -n "${SIESTA_MASTER_ADDR:-}" ]]; then
+    wait_for spark-master "exec 3<>/dev/tcp/${SIESTA_MASTER_ADDR%:*}/${SIESTA_MASTER_ADDR##*:}"
+fi
 
 export USER=spark LOGNAME=spark
 cd "${SIESTA_PROJECT_ROOT:-/workspace}"

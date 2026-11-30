@@ -35,15 +35,34 @@ def get_docker_bridge_ip():
     # Fallback to default
     return "172.17.0.1"
 
+def resolve_spark_master(config: Dict[str, Any]) -> str:
+    """Return the Spark master URL: the `spark_master` config key, then the SPARK_MASTER
+    env var, then local[*]. It must be a local URL (local, local[N], local[*]) or a
+    spark:// URL of a standalone cluster."""
+    master = str(config.get("spark_master") or os.getenv("SPARK_MASTER") or "local[*]").strip()
+    if not (master.startswith("local") or master.startswith("spark://")):
+        raise ValueError(
+            f"Unsupported spark_master '{master}': use local[*] (or local[N]) to run Spark "
+            "in-process, or spark://host:port for a Spark standalone cluster"
+        )
+    return master
+
+
+def get_spark_mode(config: Dict[str, Any]) -> str:
+    """Return 'local' or 'standalone', derived from the Spark master URL."""
+    return "local" if resolve_spark_master(config).startswith("local") else "standalone"
+
+
 def startup(config: Dict[str, Any] = {}) -> None:
     """Initialize Spark session with configuration.
-    
+
     Args:
         config: Configuration dictionary containing Spark settings.
                 Falls back to environment variables or default if config is not provided.
     """
 
-    spark_master_url = config.get("spark_master", os.getenv("SPARK_MASTER", "spark://spark-master:7077"))
+    spark_mode = get_spark_mode(config)
+    spark_master_url = resolve_spark_master(config)
     app_name = config.get("spark_app_name", "SiestaFramework")
     driver_memory = config.get("spark_driver_memory", os.getenv("SPARK_DRIVER_MEMORY", "8g"))
     executor_memory = config.get("spark_executor_memory", os.getenv("SPARK_EXECUTOR_MEMORY", "8g"))
@@ -55,8 +74,11 @@ def startup(config: Dict[str, Any] = {}) -> None:
     driver_port = os.getenv("SPARK_DRIVER_PORT")
     block_manager_port = os.getenv("SPARK_BLOCKMANAGER_PORT")
     # Local mode runs Python workers on this machine; cluster executors use the Spark image's python3.12
-    default_python = sys.executable if spark_master_url.startswith("local") else "/usr/bin/python3.12"
+    default_python = sys.executable if spark_mode == "local" else "/usr/bin/python3.12"
     pyspark_python = os.getenv("PYSPARK_PYTHON", default_python)
+    # PySpark picks the Python worker executable from this env var (falling back to
+    # `python3` on PATH), not from spark.pyspark.python, so export it explicitly.
+    os.environ["PYSPARK_PYTHON"] = pyspark_python
     
     global spark_session 
     try:
@@ -147,15 +169,20 @@ def startup(config: Dict[str, Any] = {}) -> None:
         # Configure S3 endpoint if provided
         if config and config.get("s3_endpoint"):
             s3_endpoint = config["s3_endpoint"]
-            # Translate localhost to Docker bridge IP
-            bridge_ip = get_docker_bridge_ip()
-            executor_s3_endpoint = s3_endpoint.replace("localhost", bridge_ip).replace("127.0.0.1", bridge_ip)
+            if spark_mode == "standalone":
+                # Executors run in Spark containers: translate localhost to the Docker bridge IP
+                bridge_ip = get_docker_bridge_ip()
+                executor_s3_endpoint = s3_endpoint.replace("localhost", bridge_ip).replace("127.0.0.1", bridge_ip)
+                logger.info(f"S3 endpoint configured: {executor_s3_endpoint} (Docker bridge: {bridge_ip})")
+            else:
+                # Local mode: executors run in this process, so the endpoint is used as is
+                executor_s3_endpoint = s3_endpoint
+                logger.info(f"S3 endpoint configured: {executor_s3_endpoint}")
             builder = builder.config("spark.hadoop.fs.s3a.endpoint", executor_s3_endpoint)
-            logger.info(f"S3 endpoint configured: {executor_s3_endpoint} (Docker bridge: {bridge_ip})")
         
         spark_session = builder.getOrCreate()
         spark_session.sparkContext.setLogLevel("ERROR")
-        logger.info(f"SparkSession initialized and connected to Spark Master at {spark_master_url}.")
+        logger.info(f"SparkSession initialized in {spark_mode} mode (master: {spark_master_url}).")
         conf = spark_session.sparkContext.getConf()
         logger.info(
             "Spark resources: cores.max=%s, executor.cores=%s, executor.memory=%s, executor.memoryOverhead=%s, shuffle.partitions=%s",

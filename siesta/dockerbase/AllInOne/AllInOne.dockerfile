@@ -1,5 +1,6 @@
-# Siesta all-in-one image (balaktsis/siesta): Siesta API + Spark standalone
-# master/worker + MinIO in one container, supervised by supervisord.
+# Siesta all-in-one image (balaktsis/siesta): Siesta API + Spark + MinIO in one
+# container, supervised by supervisord. Spark runs in local mode inside the API
+# process by default; SIESTA_SPARK_MODE=standalone starts a Spark master + worker.
 #
 # Build from the repository root (BuildKit picks up AllInOne.dockerfile.dockerignore):
 #   siesta/dockerbase/AllInOne/build.sh [--push] [image:tag ...]
@@ -68,18 +69,21 @@ COPY siesta/dockerbase/AllInOne/run-api.sh       /usr/local/bin/siesta-run-api
 RUN chmod 0755 /usr/local/bin/siesta-*
 
 # ---- Configuration (override with -e / docker compose `environment`) --------
+# SIESTA_SPARK_MODE: local (Spark inside the API process) or standalone
+#   (in-container Spark master + worker). Default local.
 # Ports: unset = internal only (127.0.0.1). Set = listen on 0.0.0.0:<port>.
 #   SIESTA_API_PORT              Siesta API (internal default 8000)
 #   SIESTA_SPARK_UI_PORT         Spark application UI of the API's driver (4040)
-#   SIESTA_SPARK_MASTER_PORT     Spark master RPC, for external workers (7077)
-#   SIESTA_SPARK_MASTER_UI_PORT  Spark master web UI (8080)
-#   SIESTA_SPARK_WORKER_UI_PORT  Spark worker web UI (8081)
+#   SIESTA_SPARK_MASTER_PORT     Spark master RPC, for external workers (7077)   [standalone]
+#   SIESTA_SPARK_MASTER_UI_PORT  Spark master web UI (8080)                       [standalone]
+#   SIESTA_SPARK_WORKER_UI_PORT  Spark worker web UI (8081)                       [standalone]
 #   SIESTA_MINIO_PORT            MinIO S3 API (9000)
 #   SIESTA_MINIO_CONSOLE_PORT    MinIO web console (9001)
 # Spark sizing / distributed execution (read by siesta/core/sparkManager.py):
 #   SPARK_CORES_MAX, SPARK_SHUFFLE_PARTITIONS, SPARK_DRIVER_HOST,
 #   SPARK_DRIVER_PORT, SPARK_BLOCKMANAGER_PORT are optional and unset by default.
-ENV MINIO_ROOT_USER=minioadmin \
+ENV SIESTA_SPARK_MODE=local \
+    MINIO_ROOT_USER=minioadmin \
     MINIO_ROOT_PASSWORD=minioadmin \
     SPARK_WORKER_CORES=4 \
     SPARK_WORKER_MEMORY=8g \
