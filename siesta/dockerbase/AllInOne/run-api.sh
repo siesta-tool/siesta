@@ -1,7 +1,7 @@
 #!/bin/bash
-# Start the Siesta API once MinIO (and, in standalone Spark mode, the Spark master) are up.
-# SIESTA_MINIO_ADDR / SIESTA_MASTER_ADDR (host:port) are set by supervisord.conf;
-# SIESTA_MASTER_ADDR only in standalone mode.
+# Start the Siesta API once MinIO (and, with SIESTA_SPARK_MASTER=embedded, the Spark
+# master) are up. SIESTA_MINIO_ADDR / SIESTA_MASTER_ADDR (host:port) are set by
+# supervisord.conf; SIESTA_MASTER_ADDR only for the embedded master.
 set -euo pipefail
 
 wait_for() {

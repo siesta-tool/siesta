@@ -1,6 +1,7 @@
 # Siesta all-in-one image (balaktsis/siesta): Siesta API + Spark + MinIO in one
-# container, supervised by supervisord. Spark runs in local mode inside the API
-# process by default; SIESTA_SPARK_MODE=standalone starts a Spark master + worker.
+# container, supervised by supervisord. Spark runs inside the API process by default
+# (local[*]); SIESTA_SPARK_MASTER=embedded starts a Spark master + worker, and
+# SIESTA_SPARK_MASTER=spark://host:port uses an external cluster.
 #
 # Build from the repository root (BuildKit picks up AllInOne.dockerfile.dockerignore):
 #   siesta/dockerbase/AllInOne/build.sh [--push] [image:tag ...]
@@ -69,20 +70,20 @@ COPY siesta/dockerbase/AllInOne/run-api.sh       /usr/local/bin/siesta-run-api
 RUN chmod 0755 /usr/local/bin/siesta-*
 
 # ---- Configuration (override with -e / docker compose `environment`) --------
-# SIESTA_SPARK_MODE: local (Spark inside the API process) or standalone
-#   (in-container Spark master + worker). Default local.
+# SIESTA_SPARK_MASTER: local[*] (default) / local[N], embedded, or spark://host:port.
+# SIESTA_S3_ENDPOINT: S3 endpoint for Siesta and executors (default: in-container MinIO).
 # Ports: unset = internal only (127.0.0.1). Set = listen on 0.0.0.0:<port>.
 #   SIESTA_API_PORT              Siesta API (internal default 8000)
 #   SIESTA_SPARK_UI_PORT         Spark application UI of the API's driver (4040)
-#   SIESTA_SPARK_MASTER_PORT     Spark master RPC, for external workers (7077)   [standalone]
-#   SIESTA_SPARK_MASTER_UI_PORT  Spark master web UI (8080)                       [standalone]
-#   SIESTA_SPARK_WORKER_UI_PORT  Spark worker web UI (8081)                       [standalone]
+#   SIESTA_SPARK_MASTER_PORT     Spark master RPC, for external workers (7077)   [embedded]  
+#   SIESTA_SPARK_MASTER_UI_PORT  Spark master web UI (8080)                       [embedded]  
+#   SIESTA_SPARK_WORKER_UI_PORT  Spark worker web UI (8081)                       [embedded]  
 #   SIESTA_MINIO_PORT            MinIO S3 API (9000)
 #   SIESTA_MINIO_CONSOLE_PORT    MinIO web console (9001)
 # Spark sizing / distributed execution (read by siesta/core/sparkManager.py):
 #   SPARK_CORES_MAX, SPARK_SHUFFLE_PARTITIONS, SPARK_DRIVER_HOST,
 #   SPARK_DRIVER_PORT, SPARK_BLOCKMANAGER_PORT are optional and unset by default.
-ENV SIESTA_SPARK_MODE=local \
+ENV SIESTA_SPARK_MASTER=local[*] \
     MINIO_ROOT_USER=minioadmin \
     MINIO_ROOT_PASSWORD=minioadmin \
     SPARK_WORKER_CORES=4 \

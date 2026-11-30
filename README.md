@@ -161,9 +161,9 @@ cloning the repository:
 docker run -d --name siesta -e SIESTA_API_PORT=8000 -p 8000:8000 -v siesta-data:/data balaktsis/siesta:latest
 ```
 
-Each service is exposed only if its `SIESTA_*_PORT` variable is set. Spark runs in local mode
-inside the API process by default; `SIESTA_SPARK_MODE=standalone` also starts an in-container
-Spark master and worker, and then the same `SPARK_*` sizing and distributed-execution variables apply. See
+Each service is exposed only if its `SIESTA_*_PORT` variable is set. Spark runs inside the API
+process by default (`local[*]`); `SIESTA_SPARK_MASTER` switches to an in-container Spark master and
+worker (`embedded`) or an external cluster (`spark://host:port`). See
 [`siesta/dockerbase/AllInOne/README.md`](siesta/dockerbase/AllInOne/README.md) for configuration,
 the compose example and how to build and push the image.
 
