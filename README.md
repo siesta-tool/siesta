@@ -110,13 +110,22 @@ python3 main.py --config config/siesta.config.json query --query_config config/q
 Start API and dependencies:
 
 ```bash
-docker compose up --build siesta-api
+docker compose up siesta-api
 ```
 
 Use Docker-aware config explicitly (service-to-service hostnames):
 
 ```bash
-SIESTA_CONFIG=/workspace/config/siesta.docker.config.json docker compose up --build siesta-api
+SIESTA_CONFIG=/workspace/config/siesta.docker.config.json docker compose up siesta-api
+```
+
+The API and Spark images are pulled from Docker Hub (`balaktsis/siesta-api`,
+`balaktsis/siesta-spark`, published with each release); the repository is mounted into the
+API container, so code changes need no rebuild. After changing a Dockerfile or a
+`requirements.txt`, rebuild locally, the Spark image first since the API image is built on it:
+
+```bash
+docker compose build spark-master && docker compose build siesta-api
 ```
 
 This starts:

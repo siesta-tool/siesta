@@ -1,4 +1,9 @@
-FROM siesta/spark:4.0.1
+# BASE_IMAGE is the image built from siesta/dockerbase/Spark/Spark.dockerfile, published as
+# balaktsis/siesta-spark. A local build of it (docker compose build spark-master) carries the
+# same tag and takes precedence over the published one. The release pipeline
+# (siesta/dockerbase/AllInOne/docker-bake.hcl) passes its own fresh build instead.
+ARG BASE_IMAGE=balaktsis/siesta-spark:latest
+FROM ${BASE_IMAGE}
 
 USER root
 

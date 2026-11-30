@@ -1,3 +1,9 @@
+# The Siesta images are pulled from Docker Hub (balaktsis/siesta-api, balaktsis/siesta-spark,
+# published with each release) and built from siesta/dockerbase/ only if they cannot be pulled.
+# After changing a Dockerfile or a requirements.txt, rebuild them locally; the Spark image
+# first, since the API image is built on top of it (FROM balaktsis/siesta-spark:latest):
+#   docker compose build spark-master && docker compose build siesta-api
+
 networks:
   siesta-net:
 
@@ -5,7 +11,7 @@ services:
 
   siesta-api:
     container_name: siesta-api
-    image: siesta/api:latest
+    image: balaktsis/siesta-api:latest
     build:
       context: .
       dockerfile: siesta/dockerbase/API/API.dockerfile
@@ -38,7 +44,7 @@ services:
 
   spark-master:
     container_name: spark-master
-    image: siesta/spark:4.0.1
+    image: balaktsis/siesta-spark:latest
     build:
       context: siesta/dockerbase/Spark
       dockerfile: Spark.dockerfile
@@ -66,8 +72,8 @@ services:
 
   spark-worker:
     container_name: spark-worker
-    image: siesta/spark:4.0.1
-    build: 
+    image: balaktsis/siesta-spark:latest
+    build:
       context: siesta/dockerbase/Spark
       dockerfile: Spark.dockerfile
     extra_hosts:
@@ -90,8 +96,8 @@ services:
       - siesta-net
   spark-worker2:
     container_name: spark-worker2
-    image: siesta/spark:4.0.1
-    build: 
+    image: balaktsis/siesta-spark:latest
+    build:
       context: siesta/dockerbase/Spark
       dockerfile: Spark.dockerfile
     extra_hosts:
@@ -141,7 +147,6 @@ services:
 
   kafka:
     container_name: kafka
-    image: siesta/kafka:latest
     build:
       context: siesta/dockerbase/Kafka
       dockerfile: Kafka.dockerfile

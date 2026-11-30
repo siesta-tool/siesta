@@ -1,12 +1,13 @@
 # Build, test and publish the all-in-one image (balaktsis/siesta, ghcr.io/siesta-tool/siesta)
-# whenever the `package` branch moves, e.g. after merging main into it.
+# whenever the `package` branch moves, e.g. after merging main into it. The same run publishes
+# the images docker-compose.yml pulls: balaktsis/siesta-spark and balaktsis/siesta-api.
 #
 # Release steps: bump siesta/dockerbase/AllInOne/VERSION on main, then merge main into
 # package. The run fails (and publishes nothing) if that version is already published.
 #
 # Each architecture is built natively on its own runner and smoke-tested before it is
-# pushed by digest; the publish job then tags the multi-architecture image as
-# <VERSION> and latest on Docker Hub and copies it to ghcr.io.
+# pushed by digest; the publish job then tags the multi-architecture images as
+# <VERSION> and latest on Docker Hub, and copies the all-in-one image to ghcr.io.
 #
 # One-time setup:
 #   - Repository secret DOCKERHUB_TOKEN: a Docker Hub access token of the account in
@@ -30,6 +31,8 @@ permissions:
 env:
   DOCKERHUB_USERNAME: balaktsis
   DOCKERHUB_REPO: docker.io/balaktsis/siesta
+  SPARK_REPO: docker.io/balaktsis/siesta-spark
+  API_REPO: docker.io/balaktsis/siesta-api
   GHCR_REPO: ghcr.io/siesta-tool/siesta
   BAKE_FILE: siesta/dockerbase/AllInOne/docker-bake.hcl
 
@@ -96,22 +99,28 @@ jobs:
           username: ${{ env.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Same build, served from the builder's cache, pushed untagged by digest.
+      # Same builds, served from the builder's cache (the API image on top), pushed
+      # untagged by digest: digests/<image>/<digest> for the publish job.
       - name: Push by digest
         env:
           TAGS: ""
         run: |
           docker image rm siesta:ci
-          docker buildx bake -f "$BAKE_FILE" --metadata-file "$RUNNER_TEMP/meta.json" \
-            --set "siesta.output=type=image,name=$DOCKERHUB_REPO,push-by-digest=true,name-canonical=true,push=true"
-          digest=$(jq -r '.siesta["containerimage.digest"]' "$RUNNER_TEMP/meta.json")
-          mkdir -p "$RUNNER_TEMP/digests"
-          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+          by_digest="push-by-digest=true,name-canonical=true,push=true"
+          docker buildx bake -f "$BAKE_FILE" --metadata-file "$RUNNER_TEMP/meta.json" siesta spark-base api \
+            --set "siesta.output=type=image,name=$DOCKERHUB_REPO,$by_digest" \
+            --set "spark-base.output=type=image,name=$SPARK_REPO,$by_digest" \
+            --set "api.output=type=image,name=$API_REPO,$by_digest"
+          for target in siesta spark-base api; do
+            digest=$(jq -r --arg t "$target" '.[$t]["containerimage.digest"]' "$RUNNER_TEMP/meta.json")
+            mkdir -p "$RUNNER_TEMP/digests/$target"
+            touch "$RUNNER_TEMP/digests/$target/${digest#sha256:}"
+          done
 
       - uses: actions/upload-artifact@v7
         with:
           name: digest-${{ matrix.runner }}
-          path: ${{ runner.temp }}/digests/*
+          path: ${{ runner.temp }}/digests/
           if-no-files-found: error
           retention-days: 1
 
@@ -146,9 +155,15 @@ jobs:
       - name: Tag on Docker Hub and copy to ghcr.io
         working-directory: ${{ runner.temp }}/digests
         run: |
-          sources=()
-          for digest in *; do sources+=("$DOCKERHUB_REPO@sha256:$digest"); done
-          docker buildx imagetools create -t "$DOCKERHUB_REPO:$VERSION" -t "$DOCKERHUB_REPO:latest" "${sources[@]}"
+          publish() {  # <digest dir> <repo>: merge the per-architecture digests, tag VERSION and latest
+            local sources=()
+            for digest in "$1"/*; do sources+=("$2@sha256:$(basename "$digest")"); done
+            docker buildx imagetools create -t "$2:$VERSION" -t "$2:latest" "${sources[@]}"
+            echo "Published $2:$VERSION and latest" >> "$GITHUB_STEP_SUMMARY"
+          }
+          publish siesta "$DOCKERHUB_REPO"
+          publish spark-base "$SPARK_REPO"
+          publish api "$API_REPO"
           docker buildx imagetools create -t "$GHCR_REPO:$VERSION" -t "$GHCR_REPO:latest" "$DOCKERHUB_REPO:$VERSION"
           docker buildx imagetools inspect "$GHCR_REPO:$VERSION"
-          echo "Published $VERSION and latest to $DOCKERHUB_REPO and $GHCR_REPO" >> "$GITHUB_STEP_SUMMARY"
+          echo "Copied $DOCKERHUB_REPO:$VERSION to $GHCR_REPO" >> "$GITHUB_STEP_SUMMARY"

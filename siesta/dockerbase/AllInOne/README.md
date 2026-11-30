@@ -114,14 +114,28 @@ docker run -d --name siesta \
 `<this-host>` is this machine's address as seen from the cluster. The executors connect back
 to the driver (`SPARK_DRIVER_*`) and read and write data through `SIESTA_S3_ENDPOINT`, which can
 also point to another S3 service. The workers need the same Spark 4.0.1 / Python 3.12 setup
-(`/usr/bin/python3.12`, as in `siesta/dockerbase/Spark/Spark.dockerfile`).
+(`/usr/bin/python3.12`); the `balaktsis/siesta-spark` image has it, see below.
 
 ### External Spark workers
 
 To add Spark workers on other machines to the in-container master instead, set
 `SIESTA_SPARK_MASTER=embedded`, publish `SIESTA_SPARK_MASTER_PORT`, and set the same
-`SPARK_DRIVER_*` and S3 variables as above. Then start each worker with
-`spark-class org.apache.spark.deploy.worker.Worker spark://<this-host>:<master port>`.
+`SPARK_DRIVER_*` and S3 variables as above.
+
+Start each worker from `balaktsis/siesta-spark` (Spark 4.0.1 with the S3, Delta and Kafka
+jars, and Python 3.12 at `/usr/bin/python3.12`, published with this image):
+
+```bash
+docker run -d --name siesta-worker --network host \
+  -e SPARK_WORKER_CORES=8 -e SPARK_WORKER_MEMORY=16g \
+  -e SPARK_USER=spark -e PYSPARK_PYTHON=/usr/bin/python3.12 \
+  balaktsis/siesta-spark:latest \
+  /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://<this-host>:<master port>
+```
+
+`--network host` lets the worker advertise an address the driver and the other executors can
+reach; on Docker's default bridge network it would advertise an internal container address.
+The same command adds workers to any external Spark standalone cluster.
 
 For a fully multi-node deployment, `docker-compose.distributed.yml` at the repository root
 is usually simpler.
@@ -149,6 +163,8 @@ Each architecture is built on its own native runner and checked with
 [`smoke-test.sh`](smoke-test.sh) (index and query a sample log) before anything is pushed.
 The workflow then tags the image as `<VERSION>` and `latest` on both registries. It refuses
 to run if `<VERSION>` is already published, so a forgotten bump never overwrites a release.
+The same run publishes the images the repository's `docker-compose.yml` pulls,
+`balaktsis/siesta-spark` and `balaktsis/siesta-api` (Docker Hub only), with the same tags.
 
 ### Building by hand
 
