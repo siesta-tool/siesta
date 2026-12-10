@@ -1,6 +1,7 @@
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import lru_cache
 from itertools import product
 from pathlib import Path
 from typing import List
@@ -121,16 +122,20 @@ class _DSLPatternBuilder:
     the simpler main.py types (Lit, Concat, Alt, Not, Plus, Star).
  
     After calling build_root(), `positive_event_names` holds the ordered
-    list of (ActivityNode, assigned_opencep_name) for every non-negated
-    activity, which is used to build attribute conditions.
+    list of (ActivityNode, assigned_opencep_name, or_path) for every
+    non-negated activity, which is used to build attribute conditions.
+    `or_path` is a tuple of (id(OrNode), branch_index) choices on the way
+    from the root to the activity; two events can belong to the same match
+    only if they agree on every OrNode they share (see _or_compatible).
     """
- 
+
     def __init__(self):
         self._counter = 0
         self.top_level_parts: List[PatternStructure] = []
-        # (ActivityNode, opencep_name) for each positive (non-negated) event,
-        # in left-to-right traversal order - used for $N VarExpr resolution.
+        # (ActivityNode, opencep_name, or_path) for each positive (non-negated)
+        # event, in left-to-right written order - used for $k resolution.
         self.positive_event_names: List[tuple] = []
+        self._or_path: List[tuple] = []
  
     def _next_name(self) -> str:
         name = f"e{self._counter}"
@@ -158,15 +163,23 @@ class _DSLPatternBuilder:
             name = self._next_name()
             struct = PrimitiveEventStructure(node.label, name)
             if not inside_negation:
-                self.positive_event_names.append((node, name))
+                self.positive_event_names.append(
+                    (node, name, tuple(self._or_path))
+                )
             return struct
- 
+
         if isinstance(node, SeqNode):
             return SeqOperator(*(self._build_element(e) for e in node.elements))
- 
+
         if isinstance(node, OrNode):
             # OrOperator is binary; chain multiple branches left-to-right.
-            branches = [self._build_node(b, inside_negation) for b in node.branches]
+            branches = []
+            for idx, b in enumerate(node.branches):
+                self._or_path.append((id(node), idx))
+                try:
+                    branches.append(self._build_node(b, inside_negation))
+                finally:
+                    self._or_path.pop()
             result = branches[0]
             for b in branches[1:]:
                 result = OrOperator(result, b)
@@ -252,95 +265,215 @@ def _expand_star_dsl(node):
     return [node]
 
 
-def _build_dsl_attr_conditions(positive_event_names: list) -> List:
+def _as_number(value):
+    """Return *value* as a float, or None if it is not numeric."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _compare_attr(own, op: str, ref, arith: str | None = None, offset=0) -> bool:
+    """
+    Evaluate ``own op ref[+-offset]`` for a DSL attribute constraint.
+
+    - A missing attribute (None) on either side never satisfies a constraint.
+    - With an arithmetic offset, both sides must be numeric.
+    - Equality (= / !=) holds if the raw values are equal or if both are
+      numeric and numerically equal ("10" = "10.0").
+    - Ordering (< <= > >=) is numeric when both sides are numeric and
+      lexicographic on the string forms otherwise (e.g. ISO timestamps).
+    """
+    if own is None or ref is None:
+        return False
+
+    own_num, ref_num = _as_number(own), _as_number(ref)
+    if arith is not None:
+        if own_num is None or ref_num is None:
+            return False
+        ref_num = ref_num + offset if arith == "+" else ref_num - offset
+        ref = ref_num
+
+    if op in ("=", "!="):
+        equal = own == ref or (
+            own_num is not None and ref_num is not None and own_num == ref_num
+        )
+        return equal if op == "=" else not equal
+
+    if own_num is not None and ref_num is not None:
+        left, right = own_num, ref_num
+    else:
+        left, right = str(own), str(ref)
+    if op == "<":
+        return left < right
+    if op == "<=":
+        return left <= right
+    if op == ">":
+        return left > right
+    if op == ">=":
+        return left >= right
+    raise ValueError(f"Unknown attribute comparison operator {op!r}")
+
+
+def _attr_getter(attr: str):
+    """
+    Build an OpenCEP Variable getter for *attr*.
+
+    For an event inside a Kleene closure OpenCEP binds the list of the
+    iterations' payloads; the getter then returns the list of values.
+    """
+    def get(payload, a=attr):
+        if isinstance(payload, list):
+            return [p.get(a) for p in payload]
+        return payload.get(a)
+    return get
+
+
+def _compare_with_iterations(own, op: str, ref, arith=None, offset=0) -> bool:
+    """
+    _compare_attr lifted to Kleene closures: a binding inside a repeated
+    element takes its first iteration, and a use inside one must hold for
+    every iteration.
+    """
+    if isinstance(ref, list):
+        if not ref:
+            return False
+        ref = ref[0]
+    if isinstance(own, list):
+        return bool(own) and all(_compare_attr(o, op, ref, arith, offset) for o in own)
+    return _compare_attr(own, op, ref, arith, offset)
+
+
+def _or_compatible(path_a: tuple, path_b: tuple) -> bool:
+    """True iff two events never sit in different alternatives of one OrNode."""
+    chosen = dict(path_a)
+    return all(chosen.get(or_id, branch) == branch for or_id, branch in path_b)
+
+
+def _find_binding(positive_event_names: list, own_idx: int, constraint_idx: int, var_id: int):
+    """
+    Locate the occurrence that binds ``$var_id`` for the given constraint.
+
+    The binding occurrence is the first constraint mentioning ``$var_id``,
+    in written order, on a positive event that can co-occur with the
+    constraint's own event (same OR alternatives).
+
+    Returns
+    -------
+    ("self", None)            the constraint itself is that first occurrence
+    ("bound", (name, attr))   the OpenCEP event name and attribute bound to $k
+    """
+    own_path = positive_event_names[own_idx][2]
+    for idx in range(own_idx + 1):
+        node, name, path = positive_event_names[idx]
+        if not _or_compatible(own_path, path):
+            continue
+        for ci, c in enumerate(node.constraints):
+            if idx == own_idx and ci == constraint_idx:
+                return ("self", None)
+            if isinstance(c.value, VarExpr) and c.value.var_id == var_id:
+                return ("bound", (name, c.name))
+    return ("self", None)  # unreachable: own constraint is always scanned
+
+
+def _expand_or_dsl(node):
+    """
+    Split every OR that chooses between alternatives of the match into
+    separate OR-free variants, e.g. ``(A||B) C`` -> ``A C`` and ``B C``.
+
+    This mirrors OpenCEP's own TOPMOST_OR / INNER_OR splitting, but doing it
+    up front lets each variant resolve ``$k`` bindings in written order
+    within a single alternative.  ORs that are not choices of the match are
+    kept: inside a negation (``!(X||Y)`` forbids both) and inside a
+    repeated element (``(A||B)+`` may mix alternatives across iterations).
+    """
+    if isinstance(node, OrNode):
+        return [variant for branch in node.branches for variant in _expand_or_dsl(branch)]
+
+    if isinstance(node, SeqNode):
+        per_element = []
+        for element in node.elements:
+            if element.quantifier.can_repeat():
+                per_element.append([[element]])
+            elif element.quantifier == Quantifier.ONE:
+                # A parenthesised sequence that occurs exactly once is spliced
+                # into its parent: SEQ(a, SEQ(b, c)) == SEQ(a, b, c).  OpenCEP
+                # requires a flat top-level sequence (e.g. for negation).
+                per_element.append([
+                    list(atom.elements) if isinstance(atom, SeqNode)
+                    else [ElementNode(atom=atom, quantifier=element.quantifier)]
+                    for atom in _expand_or_dsl(element.atom)
+                ])
+            else:
+                per_element.append([
+                    [ElementNode(atom=atom, quantifier=element.quantifier)]
+                    for atom in _expand_or_dsl(element.atom)
+                ])
+        return [
+            SeqNode([element for part in combination for element in part])
+            for combination in product(*per_element)
+        ]
+
+    return [node]  # ActivityNode, NegatedNode
+
+
+def _build_dsl_attr_conditions(positive_event_names: list) -> List | None:
     """
     Convert DSL attribute constraints into native OpenCEP conditions.
- 
-    StringLiteral constraints  ->  SimpleCondition (unary, per-event check).
-    VarExpr constraints        ->  BinaryCondition (cross-event equality /
-                                  arithmetic), where $N refers to the Nth
-                                  positive event in left-to-right pattern order
-                                  (1-based).
- 
-    Constraints whose VarExpr index is out of range are silently skipped;
-    callers should add a fallback post-filter if strict validation is needed.
+
+    StringLiteral constraints  ->  SimpleCondition (unary, per-event check):
+                                  event.attr op "literal".
+    VarExpr constraints        ->  BinaryCondition between this event and the
+                                  event that binds the variable:
+                                  event.attr op (binder.bound_attr [+-] n).
+
+    ``$k`` is a named variable.  Its first occurrence (in written order, among
+    events of the same OR alternatives) must be a plain ``attr=$k`` binding,
+    which produces no condition; every later occurrence is compared against
+    the bound value.  ``A[x=$1] B[y=$1]`` therefore means ``B.y == A.x``.
+
+    Returns None when the pattern variant is unsatisfiable: a variable is
+    compared before any binding (possible after '*' expansion removes the
+    binding activity).
     """
     conditions: List = []
-    n = len(positive_event_names)
- 
-    for own_idx, (activity_node, own_name) in enumerate(positive_event_names):
-        for constraint in activity_node.constraints:
+
+    for own_idx, (activity_node, own_name, _) in enumerate(positive_event_names):
+        for ci, constraint in enumerate(activity_node.constraints):
             attr = constraint.name
-            val  = constraint.value
-            neq  = (getattr(constraint, "op", "=") == "!=")
+            val = constraint.value
+            op = constraint.op
 
             if isinstance(val, StringLiteral):
-                # Unary condition: event[attr] (==|!=) literal
-                literal = val.value
-                if neq:
-                    lit_rel = lambda v, lit=literal: v != lit
-                else:
-                    lit_rel = lambda v, lit=literal: v == lit
                 conditions.append(
                     SimpleCondition(
-                        Variable(own_name, lambda x, a=attr: x.get(a)),
-                        relation_op=lit_rel,
+                        Variable(own_name, _attr_getter(attr)),
+                        relation_op=lambda v, lit=val.value, op=op: _compare_with_iterations(v, op, lit),
                     )
                 )
- 
-                def _numeric_eq(ov, rv, offset: int | float, op: str) -> bool:
-                    """Compare two attribute values (possibly strings) with an arithmetic offset.
+                continue
 
-                    Attribute values stored in the index are always strings.  This helper
-                    converts both sides to float before the arithmetic so that
-                    ``A[cost=$1] B[cost=$1+5]`` works when cost is stored as "10" / "5".
-                    Returns False if either value cannot be converted to a number.
-                    """
-                    try:
-                        rv_f = float(rv)
-                        ov_f = float(ov)
-                    except (TypeError, ValueError):
-                        return False
-                    if op == "+":
-                        return ov_f == rv_f + offset
-                    return ov_f == rv_f - offset
+            if not isinstance(val, VarExpr):
+                continue
 
+            kind, binding = _find_binding(positive_event_names, own_idx, ci, val.var_id)
+            if kind == "self":
+                if constraint.is_binding():
+                    continue  # this occurrence binds the variable
+                return None   # compared before being bound -> no match possible
 
-            elif isinstance(val, VarExpr):
-                # Cross-event condition: this event's attr relates to the attr
-                # of the $ref_id-th positive event (1-based).
-                ref_id = val.var_id
-                if ref_id < 1 or ref_id > n:
-                    continue  # out-of-range reference - skip
-                _, ref_name = positive_event_names[ref_id - 1]
-                op     = val.op      # '+' | '-' | None
-                offset = val.offset or 0
-
-                if op == "+":
-                    def rel(rv, ov, off=offset, neq=neq):
-                        try:
-                            eq = float(ov) == float(rv) + off
-                        except (TypeError, ValueError):
-                            return False
-                        return (not eq) if neq else eq
-                elif op == "-":
-                    def rel(rv, ov, off=offset, neq=neq):
-                        try:
-                            eq = float(ov) == float(rv) - off
-                        except (TypeError, ValueError):
-                            return False
-                        return (not eq) if neq else eq
-                else:
-                    rel = (lambda rv, ov: ov != rv) if neq else (lambda rv, ov: ov == rv)
-
-                conditions.append(
-                    BinaryCondition(
-                        Variable(ref_name, lambda x, a=attr: x.get(a)),
-                        Variable(own_name, lambda x, a=attr: x.get(a)),
-                        relation_op=rel,
-                    )
+            ref_name, ref_attr = binding
+            conditions.append(
+                BinaryCondition(
+                    Variable(ref_name, _attr_getter(ref_attr)),
+                    Variable(own_name, _attr_getter(attr)),
+                    relation_op=lambda rv, ov, op=op, arith=val.op, off=(val.offset or 0):
+                        _compare_with_iterations(ov, op, rv, arith, off),
                 )
- 
+            )
+
     return conditions
 
 def _has_alt(node):
@@ -381,13 +514,84 @@ def _coerce_engine_timestamp(timestamp, fallback_index: int):
     raise TypeError(f"Unsupported timestamp type for OpenCEP adapter: {type(timestamp).__name__}")
 
 
+# Payload key carrying an event's 0-based position in the input sequence.
+# OpenCEP's own Event index is a global creation counter that also advances
+# for the aggregated events of Kleene closures, so it drifts from the
+# position as soon as a pattern contains '+'.
+_POS_KEY = "__siesta_position"
+
+
 def _build_engine_events(events):
     engine_events = []
     for i, event in enumerate(events):
         current = dict(event)
         current["ts"] = _coerce_engine_timestamp(current.get("ts"), i)
+        current[_POS_KEY] = i
         engine_events.append(current)
     return engine_events
+
+
+def _match_positions(event) -> List[int]:
+    """Input-sequence positions of a (possibly aggregated) matched event."""
+    return [e.payload[_POS_KEY] for e in _flatten_match_events([event])]
+
+
+def _has_kleene(node) -> bool:
+    """True if a positive part of the AST repeats ('+' or '*')."""
+    if isinstance(node, SeqNode):
+        return any(
+            not isinstance(e.atom, NegatedNode)
+            and (e.quantifier.can_repeat() or _has_kleene(e.atom))
+            for e in node.elements
+        )
+    if isinstance(node, OrNode):
+        return any(_has_kleene(b) for b in node.branches)
+    return False
+
+
+def _split_top_level_negations(variant):
+    """
+    Separate the top-level negations of a sequence variant from its positive
+    elements, for patterns OpenCEP cannot plan natively (negation together
+    with a Kleene closure).
+
+    Returns (positive_variant, negations) or None, where each negation is
+    (number_of_positive_elements_before_it, forbidden_labels).
+    """
+    if not isinstance(variant, SeqNode):
+        return None
+    positives, negations = [], []
+    for element in variant.elements:
+        if isinstance(element.atom, NegatedNode):
+            labels = {a.label for a in element.atom.forbidden_activities()}
+            negations.append((len(positives), labels))
+        else:
+            positives.append(element)
+    if not negations or not positives:
+        return None
+    return SeqNode(positives), negations
+
+
+def _violates_negations(match_events, negations, n_positive: int, constraint_events) -> bool:
+    """
+    Check the stripped negations of _split_top_level_negations on a match of
+    the positive variant.  A negation between positive elements i and i+1
+    forbids its labels strictly between them; a leading one forbids them
+    before the first positive element, a trailing one after the last.
+
+    OpenCEP reports one entry per top-level element of a sequence (an
+    aggregated event for a Kleene closure); ordered by position, the entries
+    line up with the positive elements.
+    """
+    groups = sorted((_match_positions(e) for e in match_events), key=min)
+    if len(groups) != n_positive:
+        raise RuntimeError("OpenCEP match does not align with the pattern's elements")
+    for n_before, labels in negations:
+        lo = max(groups[n_before - 1]) if n_before > 0 else -1
+        hi = min(groups[n_before]) if n_before < len(groups) else len(constraint_events)
+        if any(constraint_events[k]["name"] in labels for k in range(lo + 1, hi)):
+            return True
+    return False
 
 
 def _flatten_match_events(events):
@@ -546,8 +750,8 @@ def _build_gap_condition(gap_constraint, top_level_parts):
         return None
 
     return BinaryCondition(
-        Variable(start_name, lambda x: x[Event.INDEX_ATTRIBUTE_NAME]),
-        Variable(end_name, lambda x: x[Event.INDEX_ATTRIBUTE_NAME]),
+        Variable(start_name, lambda x: x[_POS_KEY]),
+        Variable(end_name, lambda x: x[_POS_KEY]),
         relation_op=lambda x, y, gc=gap_constraint: (
             y - x - 1 >= gc.min_gap and
             (gc.max_gap is None or y - x - 1 <= gc.max_gap)
@@ -676,6 +880,34 @@ def run_opencep_pattern(pattern: Pattern, events, pattern_preprocessing_params=N
     return output.items
 
 
+@lru_cache(maxsize=256)
+def _compile_dsl_variants(pattern_str: str) -> tuple:
+    """
+    Parse *pattern_str* and expand it into the variants OpenCEP evaluates.
+
+    Every STAR becomes two star-free variants (one with PLUS, one omitting
+    the element), and every OR that chooses between alternatives of the
+    match is split into OR-free variants, so each variant has a single,
+    written-order binding for every $k.  OpenCEP cannot plan negation
+    together with a Kleene closure, so for such variants the top-level
+    negations are stripped and returned for the adapter to check on the
+    matches (see _violates_negations).
+
+    Returns a tuple of (variant_ast, negations).  The ASTs are only read
+    afterwards, never mutated, so caching them per pattern string is safe.
+    """
+    ast = parse_pattern(pattern_str)
+    variants = []
+    for star_free in _expand_star_dsl(ast):
+        for variant in _expand_or_dsl(star_free):
+            negations = ()
+            split = _split_top_level_negations(variant) if _has_kleene(variant) else None
+            if split is not None:
+                variant, negations = split[0], tuple(split[1])
+            variants.append((variant, negations))
+    return tuple(variants)
+
+
 def find_occurrences_dsl(
     sequence: List[str],
     pattern_str: str,
@@ -693,9 +925,12 @@ def find_occurrences_dsl(
     - Alternation:   'A (B||C)'
     - Plus:          'A+ B'
     - Negation:      'A !B C'   (B must not appear between A and C)
-    - Literal attrs: 'A[resource="alice"] B'
-    - Var refs:      'A[amount=$1] B[amount=$1+100]'
-                     ($N references the Nth positive event, 1-based)
+    - Literal attrs: 'A[resource="alice"] B', 'A[amount>="100"] B'
+                     (operators = != < <= > >=)
+    - Variables:     'A[x=$1] B[y=$1]'          -> B.y == A.x
+                     'A[amount=$1] B[cost>$1+100]' -> B.cost > A.amount + 100
+                     ($k is a named variable bound by its first occurrence,
+                     which must be a plain 'attr=$k')
  
     Not supported (raises NotImplementedError, matching find_occurrences_opencep):
     - Optional ('?') quantifier
@@ -710,10 +945,9 @@ def find_occurrences_dsl(
     constraints  : optional list of TimeConstraint / GapConstraint objects
     events       : optional list of event dicts (must align with sequence)
     """
-    # 1. Parse the DSL pattern and expand every STAR into two star-free queries:
-    #    one with PLUS semantics and one with the STAR branch omitted.
-    ast = parse_pattern(pattern_str)
-    expanded_asts = _expand_star_dsl(ast)
+    # 1. Parse and expand the pattern into OR-free, star-free variants
+    #    (cached: detection calls this once per trace with the same pattern).
+    compiled_variants = _compile_dsl_variants(pattern_str)
 
     # 2. Prepare the event stream once and reuse it across the expanded queries.
     constraint_events = _normalize_events(sequence, events)
@@ -724,7 +958,7 @@ def find_occurrences_dsl(
     #    a main.py AST (not available here).  Callers should not rely on
     #    returnSplit when using find_occurrences_dsl.
     candidate_matches = []
-    for expanded_ast in expanded_asts:
+    for expanded_ast, negations in compiled_variants:
         builder = _DSLPatternBuilder()
         pattern_structure = builder.build_root(expanded_ast)
 
@@ -734,7 +968,10 @@ def find_occurrences_dsl(
             timedelta(days=3650),
         )
 
-        for cond in _build_dsl_attr_conditions(builder.positive_event_names):
+        attr_conditions = _build_dsl_attr_conditions(builder.positive_event_names)
+        if attr_conditions is None:
+            continue  # variable compared before binding in this variant
+        for cond in attr_conditions:
             pattern.condition.add_atomic_condition(cond)
 
         residual_constraints = _attach_native_conditions(
@@ -753,9 +990,12 @@ def find_occurrences_dsl(
 
         output_items = run_opencep_pattern(pattern, engine_events, preprocessing_params)
         for match in output_items:
+            if negations and _violates_negations(
+                match.events, negations, len(expanded_ast.elements), constraint_events
+            ):
+                continue
             idxs = sorted(
-                event.payload[Event.INDEX_ATTRIBUTE_NAME]
-                for event in _flatten_match_events(match.events)
+                pos for event in match.events for pos in _match_positions(event)
             )
             if not _check_post_filters(residual_constraints, idxs, constraint_events, []):
                 continue

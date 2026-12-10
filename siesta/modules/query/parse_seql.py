@@ -16,11 +16,23 @@ Grammar
     neg_atom   ::= ('!' | '^') atom | atom      # negation prefix
     quantifier ::= '*' | '+' | '?'
     atom       ::= activity | '(' or_expr ')'
-    activity   ::= LABEL ('[' attr_list ']')?
+    activity   ::= (LABEL | STRING) ('[' attr_list ']')?
     attr_list  ::= attr (',' attr)*
-    attr       ::= LABEL ('=' | '!=') attr_value
+    attr       ::= LABEL cmp_op attr_value
+    cmp_op     ::= '=' | '!=' | '<' | '<=' | '>' | '>='
     attr_value ::= STRING | var_expr
     var_expr   ::= '$' NUMBER (('+' | '-') NUMBER)?
+
+Variables
+---------
+``$k`` is a named variable.  In every OR-branch, its first occurrence on a
+positive activity must be a plain binding ``attr=$k``: it binds ``$k`` to
+that event's ``attr`` value.  Every later occurrence ``attr2 op $k[+-n]``
+compares the current event's ``attr2`` against the bound value (plus or
+minus the offset)::
+
+    A[x=$1] B[y=$1]       -> B.y == A.x
+    A[x=$1] B[y>=$1+5]    -> B.y >= A.x + 5
 
 Pair semantics
 --------------
@@ -101,13 +113,24 @@ class VarExpr:
 
 AttrValue = Union[StringLiteral, VarExpr]
 
+# Attribute comparison operators accepted inside ``[…]``.
+COMPARISON_OPS: Tuple[str, ...] = ("=", "!=", "<", "<=", ">", ">=")
+
 
 @dataclass(frozen=True)
 class AttrConstraint:
-    """A single ``name (= | !=) value`` constraint inside an activity's ``[…]``."""
+    """A single ``name op value`` constraint inside an activity's ``[…]``."""
     name: str
     value: AttrValue
-    op: str = "="          # "=" (equality) or "!=" (inequality)
+    op: str = "="          # one of COMPARISON_OPS
+
+    def is_binding(self) -> bool:
+        """True iff this constraint has the form ``name=$k`` (no offset)."""
+        return (
+            self.op == "="
+            and isinstance(self.value, VarExpr)
+            and self.value.op is None
+        )
 
     def __str__(self) -> str:
         return f"{self.name}{self.op}{self.value}"
@@ -263,6 +286,10 @@ class TT(Enum):
     OPT      = "OPT"
     EQ       = "EQ"
     NEQ      = "NEQ"      # != - attribute inequality
+    LE       = "LE"       # <=
+    GE       = "GE"       # >=
+    LT       = "LT"       # <
+    GT       = "GT"       # >
     COMMA    = "COMMA"
     STRING   = "STRING"
     VAR      = "VAR"
@@ -273,6 +300,10 @@ class TT(Enum):
 _RAW_PATTERNS: List[Tuple[TT, str]] = [
     (TT.OR,     r'\|\|'),
     (TT.NEQ,    r'!='),          # must precede NOT so '!=' wins over a lone '!'
+    (TT.LE,     r'<='),          # two-character comparisons precede '<' / '>'
+    (TT.GE,     r'>='),
+    (TT.LT,     r'<'),
+    (TT.GT,     r'>'),
     (TT.NOT,    r'[!^]'),
     (TT.STRING, r'"(?:[^"\\]|\\.)*"'),
     (TT.VAR,    r'\$\d+'),
@@ -374,6 +405,8 @@ def split_pattern_to_list(pattern: str) -> list:
             One dict per ``name=value`` annotation, each with keys:
 
             ``name`` : str  - attribute name
+            ``op``   : str  - ``"="``, ``"!="``, ``"<"``, ``"<="``,
+                              ``">"`` or ``">="``
             ``kind`` : ``"literal"`` | ``"variable"``
             ``value`` : str - the raw literal value (quotes stripped), or
                               the variable reference as a string
@@ -426,7 +459,7 @@ def _collect_activities(
             if isinstance(c.value, StringLiteral):
                 attrs.append({
                     "name":  c.name,
-                    "op":    c.op,                   # "=" or "!="
+                    "op":    c.op,                   # one of COMPARISON_OPS
                     "kind":  "literal",
                     "value": c.value.value,          # quotes already stripped
                 })
@@ -436,7 +469,7 @@ def _collect_activities(
                     raw += f"{c.value.op}{c.value.offset}"
                 attrs.append({
                     "name":  c.name,
-                    "op":    c.op,                   # "=" or "!="
+                    "op":    c.op,                   # one of COMPARISON_OPS
                     "kind":  "variable",
                     "value": raw,
                 })
@@ -572,17 +605,22 @@ class Parser:
         return ActivityNode(label=label, constraints=tuple(constraints))
 
     # attr_list ::= attr (',' attr)*
-    # attr      ::= LABEL ('=' | '!=') attr_value
+    # attr      ::= LABEL cmp_op attr_value
+    # cmp_op    ::= '=' | '!=' | '<' | '<=' | '>' | '>='
+    _CMP_TOKENS = (TT.EQ, TT.NEQ, TT.LT, TT.LE, TT.GT, TT.GE)
+
     def _attr_list(self) -> List[AttrConstraint]:
         attrs: List[AttrConstraint] = []
         while True:
             name = self._consume(TT.LABEL).value
-            if self._at(TT.NEQ):
-                self._consume(TT.NEQ)
-                op = "!="
-            else:
-                self._consume(TT.EQ)
-                op = "="
+            if not self._at(*self._CMP_TOKENS):
+                tok = self._peek()
+                raise SyntaxError(
+                    f"Expected comparison operator "
+                    f"({' '.join(COMPARISON_OPS)}), got {tok.type.value!r} "
+                    f"({tok.value!r}) at position {tok.pos}"
+                )
+            op = self._consume().value
             value = self._attr_value()
             attrs.append(AttrConstraint(name=name, value=value, op=op))
             if not self._at(TT.COMMA):
@@ -935,9 +973,47 @@ def parse_pattern(pattern: str) -> PatternNode:
     Raises
     ------
     SyntaxError
-        On any tokenisation or grammar error.
+        On any tokenisation or grammar error, or when a variable is used
+        before it is bound (see :func:`validate_variables`).
     """
-    return Parser(tokenize(pattern)).parse()
+    ast = Parser(tokenize(pattern)).parse()
+    validate_variables(ast)
+    return ast
+
+
+def validate_variables(ast: PatternNode) -> None:
+    """
+    Check that every variable is bound before it is used.
+
+    In each OR-branch, positive activities are scanned left to right; the
+    first constraint mentioning ``$k`` must be a plain binding
+    ``attr=$k``.  Constraints on negated activities neither bind nor use
+    variables and are skipped.
+
+    Raises
+    ------
+    SyntaxError
+        If, in some branch, ``$k`` first appears in a comparison other than
+        a plain ``=`` binding (e.g. ``attr>$k`` or ``attr=$k+5``).
+    """
+    for seq in _linearise(ast):
+        bound: set = set()
+        for ba in seq:
+            if ba.negated:
+                continue
+            for c in ba.activity.constraints:
+                if not isinstance(c.value, VarExpr):
+                    continue
+                k = c.value.var_id
+                if k in bound:
+                    continue
+                if not c.is_binding():
+                    raise SyntaxError(
+                        f"Variable ${k} is used in '{ba.activity.label}[{c}]' "
+                        f"before it is bound: its first occurrence in every "
+                        f"OR-branch must be a plain binding '{c.name}=${k}'"
+                    )
+                bound.add(k)
 
 
 def extract_responded_pairs(pattern: str) -> List[RespondedPair]:
@@ -999,14 +1075,39 @@ def extract_responded_pairs(pattern: str) -> List[RespondedPair]:
     results = [_pairs_from_sequence(seq, branch_id) for branch_id, seq in enumerate(sequences)]
     return results
 
+#: Label placeholder in retrieval pairs meaning "any activity".
+WILDCARD = "*"
+
+
 def extract_info_pairs(pattern):
     """
-    Adding self pairs for attributes or negation to better inform CEP
+    Auxiliary retrieval pairs ``(source, target, branch_id)`` that fetch the
+    events the CEP engine needs but the responded pairs do not cover:
+
+    - a self-pair ``(X, X)`` for every activity with attribute constraints,
+      a negation, or a repeating quantifier;
+    - for every negated activity ``X``, ``(P, X)`` with ``P`` the nearest
+      positive activity before it (or ``(X, N)`` with ``N`` the nearest one
+      after it, if it is leading), so that occurrences of ``X`` are fetched;
+    - wildcard pairs ``(*, X)`` and ``(X, *)`` for every positive activity
+      ``X`` that can be the only positive activity of a match, i.e. every
+      other positive activity of its branch may be absent (``*`` / ``?``).
+      ``X`` then belongs to no responded pair of that match, so its
+      occurrences can only be fetched through pairs with any other activity.
+      ``WILDCARD`` (``"*"``) stands for any activity label.
     """
     ast = parse_pattern(pattern)
     sequences = _linearise(ast)
     attribute_pairs = set()
     for branch_id, seq in enumerate(sequences):
+        positive_idx = [k for k, ba in enumerate(seq) if not ba.negated]
+        for k in positive_idx:
+            others = [seq[j] for j in positive_idx if j != k]
+            if all(o.quantifier.can_skip() for o in others):
+                label = seq[k].activity.label
+                attribute_pairs.add((WILDCARD, label, branch_id))
+                attribute_pairs.add((label, WILDCARD, branch_id))
+
         for idx, boundActivity in enumerate(seq):
             if boundActivity.activity.constraints or boundActivity.negated or boundActivity.quantifier in (Quantifier.PLUS, Quantifier.STAR):
                 attribute_pairs.add((boundActivity.activity.label, boundActivity.activity.label, branch_id))
@@ -1022,10 +1123,10 @@ def extract_info_pairs(pattern):
                     None,
                 )
                 if prev_positive is not None:
-                    attribute_pairs.add((prev_positive.activity.label, boundActivity.activity.label))
+                    attribute_pairs.add((prev_positive.activity.label, boundActivity.activity.label, branch_id))
                 elif next_positive is not None:
                     # No positive predecessor - anchor to the next positive event instead
-                    attribute_pairs.add((boundActivity.activity.label, next_positive.activity.label))
+                    attribute_pairs.add((boundActivity.activity.label, next_positive.activity.label, branch_id))
     
     return attribute_pairs
     
