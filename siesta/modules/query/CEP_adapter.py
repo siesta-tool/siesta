@@ -549,6 +549,19 @@ def _has_kleene(node) -> bool:
     return False
 
 
+def _has_group_negation(node) -> bool:
+    """
+    True if a top-level negation of the sequence covers a group such as
+    ``!(X||Y)``.  OpenCEP cannot negate an OR, and would read a negated
+    sequence ``!(X Y)`` as "no X followed by Y"; SeQL forbids every activity
+    of the group (the union F), so the adapter checks these itself.
+    """
+    return isinstance(node, SeqNode) and any(
+        isinstance(e.atom, NegatedNode) and not isinstance(e.atom.inner, ActivityNode)
+        for e in node.elements
+    )
+
+
 def _split_top_level_negations(variant):
     """
     Separate the top-level negations of a sequence variant from its positive
@@ -889,9 +902,9 @@ def _compile_dsl_variants(pattern_str: str) -> tuple:
     the element), and every OR that chooses between alternatives of the
     match is split into OR-free variants, so each variant has a single,
     written-order binding for every $k.  OpenCEP cannot plan negation
-    together with a Kleene closure, so for such variants the top-level
-    negations are stripped and returned for the adapter to check on the
-    matches (see _violates_negations).
+    together with a Kleene closure, nor negate a group such as !(X||Y); for
+    such variants the top-level negations are stripped and returned for the
+    adapter to check on the matches (see _violates_negations).
 
     Returns a tuple of (variant_ast, negations).  The ASTs are only read
     afterwards, never mutated, so caching them per pattern string is safe.
@@ -901,7 +914,8 @@ def _compile_dsl_variants(pattern_str: str) -> tuple:
     for star_free in _expand_star_dsl(ast):
         for variant in _expand_or_dsl(star_free):
             negations = ()
-            split = _split_top_level_negations(variant) if _has_kleene(variant) else None
+            needs_check = _has_kleene(variant) or _has_group_negation(variant)
+            split = _split_top_level_negations(variant) if needs_check else None
             if split is not None:
                 variant, negations = split[0], tuple(split[1])
             variants.append((variant, negations))

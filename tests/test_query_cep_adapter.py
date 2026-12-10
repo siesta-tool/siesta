@@ -712,3 +712,59 @@ class TestNegationWithKleene:
     def test_star_negation_blocked_in_both_variants(self):
         """A* !X B on [A, X, B]: X lies before B in both star variants."""
         assert run("A* !X B", mk_event("A"), mk_event("X"), mk_event("B")) == []
+
+
+# =====================================================================
+# 13. Forbidden-set metadata is implied by every CEP match
+# =====================================================================
+
+class TestForbiddenSetsHoldOnMatches:
+    """
+    For sequence patterns without repetition or alternation, the i-th matched
+    position belongs to the i-th positive activity.  Every pair's
+    forbidden_between set must then hold on the match: no forbidden label
+    strictly between the selected source and target events.
+    """
+
+    @pytest.mark.parametrize("pattern", [
+        "A !X C D",
+        "A !X C !Y D",
+        "A !(X||Y) C D",
+        "A C !X D",
+        "!X A C D !Y",
+    ])
+    def test_every_match_satisfies_pair_forbidden_sets(self, pattern):
+        import random
+        from siesta.modules.query.parse_seql import extract_responded_pairs
+        pairs = extract_responded_pairs(pattern)
+        positives = [a for a in pattern.replace("(", " ").replace(")", " ").split()
+                     if not a.startswith("!") and "||" not in a]
+        rng = random.Random(0)
+        checked = 0
+        for _ in range(300):
+            names = [rng.choice("ACDXY") for _ in range(rng.randint(3, 8))]
+            for match in run(pattern, *[mk_event(n) for n in names], returnAll=True):
+                assert [names[k] for k in match] == positives
+                pos = dict(zip(range(len(positives)), match))
+                for p in pairs:
+                    i = positives.index(p.source.label)
+                    j = positives.index(p.target.label)
+                    between = names[pos[i] + 1:pos[j]]
+                    assert not set(p.forbidden_labels()) & set(between), (pattern, names, match, p)
+                checked += 1
+        assert checked > 0
+
+
+class TestGroupNegation:
+    """!(X||Y) forbids every activity of the group (union), without Kleene too."""
+
+    def test_negated_or_blocks_either_label(self):
+        assert run("A !(X||Y) C", mk_event("A"), mk_event("Y"), mk_event("C")) == []
+        assert run("A !(X||Y) C", mk_event("A"), mk_event("X"), mk_event("C")) == []
+
+    def test_negated_or_allows_other_labels(self):
+        assert run("A !(X||Y) C", mk_event("A"), mk_event("Z"), mk_event("C")) == [0, 2]
+
+    def test_negated_or_only_in_its_gap(self):
+        result = run("A !(X||Y) C D", mk_event("A"), mk_event("C"), mk_event("Y"), mk_event("D"))
+        assert result == [0, 1, 3]

@@ -43,16 +43,19 @@ A can precede B in a valid trace is emitted.  Self-pairs (A -> A) are excluded.
 Negation
 --------
 A negated element ``!x`` (or ``^x``) marks activity ``x`` as **forbidden**
-between the surrounding positive activities.  Negated activities are never
-pair endpoints; instead they populate the ``forbidden_between`` set of every
-pair whose positions span them::
+between its two neighbouring positive activities.  Negated activities are
+never pair endpoints; instead they populate the ``forbidden_between`` set of
+the pair formed by those two neighbours::
 
     a !b c       -> pair (a,c) with forbidden_between={b}
     a !(b||c) d  -> pair (a,d) with forbidden_between={b,c}   # OR is unioned
-    a !b c d     -> (a,c): forbidden={b}; (a,d): forbidden={b}; (c,d): forbidden={}
+    a !b c d     -> (a,c): forbidden={b}; (a,d): forbidden={}; (c,d): forbidden={}
 
-The CEP engine uses ``forbidden_between`` to reject candidates where any
-forbidden activity appears between ``pos_a`` and ``pos_b`` in the trace.
+Every match therefore satisfies each pair's set: no forbidden activity occurs
+between the selected source and target events.  ``a !b c d`` allows a ``b``
+between ``c`` and ``d``, so ``(a,d)`` carries no forbidden set.  Leading or
+trailing negations (``!b a c``, ``a c !b``) lie between no two positive
+activities and appear in no set; the CEP engine enforces them.
 
 Attribute constraints travel with each pair so that a downstream CEP
 engine can validate them against ``ActivityPairsIndex`` candidates.
@@ -771,11 +774,11 @@ class RespondedPair:
     target_quantifier : Quantifier
         Effective repetition quantifier of the target in its branch.
     forbidden_between : Tuple[ActivityNode, ...]
-        Activities that must **not** appear between ``source`` and ``target``
-        in a matching trace.  Populated by ``!x`` / ``^x`` elements that
-        sit at positions strictly between source and target in the pattern.
-        The CEP engine is responsible for enforcing this constraint against
-        the ``ActivityPairsIndex`` candidates.
+        Activities that must **not** appear between the selected ``source``
+        and ``target`` events in a matching trace.  Populated by ``!x`` /
+        ``^x`` elements that sit between source and target in the pattern,
+        only when source and target are adjacent positive activities (empty
+        otherwise).  The CEP engine enforces the pattern's negations.
     branch_id : int
         0-based index of the OR-branch this pair originated from.
         Pairs from different branches may share the same label-pair but
@@ -856,9 +859,10 @@ def _pairs_from_sequence(
     Generate all ordered, non-self responded pairs from one linear sequence.
 
     Only **positive** (non-negated) activities can be pair endpoints.
-    For each pair of positive positions ``i < j``, every negated
-    ``BoundActivity`` at a position strictly between ``i`` and ``j``
-    contributes to the pair's ``forbidden_between`` set.
+    For a pair of *adjacent* positive positions ``i < j`` (no positive
+    activity between them), every negated ``BoundActivity`` strictly
+    between ``i`` and ``j`` contributes to the pair's ``forbidden_between``
+    set; non-adjacent pairs get an empty set.
     """
     pairs: List[RespondedPair] = []
     # Only positive activities are pair endpoints
@@ -879,12 +883,16 @@ def _pairs_from_sequence(
             )
         for jj in range(ii + 1, n):
             i, j = pos_indices[ii], pos_indices[jj]
-            # Collect negated activities strictly between i and j
+            # A negation constrains only the gap between its two neighbouring
+            # positive activities, so only adjacent positive endpoints carry
+            # it.  For non-adjacent endpoints (e.g. (a,d) in 'a !x c d') the
+            # negation applies to a sub-gap whose bounds the pair does not
+            # know, so attaching it would forbid valid matches.
             forbidden: Tuple[ActivityNode, ...] = tuple(
                 seq[k].activity
                 for k in range(i + 1, j)
                 if seq[k].negated
-            )
+            ) if jj == ii + 1 else ()
             pairs.append(
                 RespondedPair(
                     source=seq[i].activity,
@@ -1086,9 +1094,14 @@ def extract_info_pairs(pattern):
 
     - a self-pair ``(X, X)`` for every activity with attribute constraints,
       a negation, or a repeating quantifier;
-    - for every negated activity ``X``, ``(P, X)`` with ``P`` the nearest
-      positive activity before it (or ``(X, N)`` with ``N`` the nearest one
-      after it, if it is leading), so that occurrences of ``X`` are fetched;
+    - for every negated activity ``X``, ``(P, X)`` and ``(P, P)`` for every
+      positive activity ``P`` that can directly precede it in a match (the
+      nearest one before it and, if that one may be absent, the next ones
+      back until one that cannot); and ``(X, N)`` for every ``N`` that can
+      directly follow it, when some match has no positive activity before
+      it. ``(P, X)`` / ``(X, N)`` fetch the occurrences of ``X`` inside the
+      gap; ``(P, P)`` fetches the last ``P`` before an ``X``-free stretch,
+      which the responded pairs, keeping only the first ``P``, can miss;
     - wildcard pairs ``(*, X)`` and ``(X, *)`` for every positive activity
       ``X`` that can be the only positive activity of a match, i.e. every
       other positive activity of its branch may be absent (``*`` / ``?``).
@@ -1112,24 +1125,41 @@ def extract_info_pairs(pattern):
             if boundActivity.activity.constraints or boundActivity.negated or boundActivity.quantifier in (Quantifier.PLUS, Quantifier.STAR):
                 attribute_pairs.add((boundActivity.activity.label, boundActivity.activity.label, branch_id))
             if boundActivity.negated:
-                # Find nearest non-negated predecessor
-                prev_positive = next(
-                    (seq[k] for k in range(idx - 1, -1, -1) if not seq[k].negated),
-                    None,
-                )
-                # Find nearest non-negated successor
-                next_positive = next(
-                    (seq[k] for k in range(idx + 1, len(seq)) if not seq[k].negated),
-                    None,
-                )
-                if prev_positive is not None:
-                    attribute_pairs.add((prev_positive.activity.label, boundActivity.activity.label, branch_id))
-                elif next_positive is not None:
-                    # No positive predecessor - anchor to the next positive event instead
-                    attribute_pairs.add((boundActivity.activity.label, next_positive.activity.label, branch_id))
-    
+                forbidden = boundActivity.activity.label
+                left, left_bounded = _gap_neighbours(seq, range(idx - 1, -1, -1))
+                right, _ = _gap_neighbours(seq, range(idx + 1, len(seq)))
+                for p in left:
+                    # (P, X) fetches the first X after every P; (P, P) fetches
+                    # every P, including the last one before an X-free stretch.
+                    attribute_pairs.add((p, forbidden, branch_id))
+                    attribute_pairs.add((p, p, branch_id))
+                if not left_bounded:
+                    # In some match no positive precedes the gap: anchor the
+                    # forbidden activity to what can follow it instead.
+                    for n in right:
+                        attribute_pairs.add((forbidden, n, branch_id))
+
     return attribute_pairs
-    
+
+
+def _gap_neighbours(seq, scan):
+    """Positive activities that can sit right next to a negation gap.
+
+    Walks ``scan`` away from the gap and collects every positive activity up
+    to and including the first one that cannot be absent. Returns the labels
+    and whether such a required activity was reached, i.e. whether every
+    match has a positive activity on this side of the gap.
+    """
+    labels = []
+    for k in scan:
+        if seq[k].negated:
+            continue
+        labels.append(seq[k].activity.label)
+        if not seq[k].quantifier.can_skip():
+            return labels, True
+    return labels, False
+
+
 
 def extract_siesta_pairs(pattern: str) -> List[List[BoundActivity]]:
     ast = parse_pattern(pattern)
