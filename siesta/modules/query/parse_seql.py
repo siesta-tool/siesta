@@ -16,11 +16,23 @@ Grammar
     neg_atom   ::= ('!' | '^') atom | atom      # negation prefix
     quantifier ::= '*' | '+' | '?'
     atom       ::= activity | '(' or_expr ')'
-    activity   ::= LABEL ('[' attr_list ']')?
+    activity   ::= (LABEL | STRING) ('[' attr_list ']')?
     attr_list  ::= attr (',' attr)*
-    attr       ::= LABEL ('=' | '!=') attr_value
+    attr       ::= LABEL cmp_op attr_value
+    cmp_op     ::= '=' | '!=' | '<' | '<=' | '>' | '>='
     attr_value ::= STRING | var_expr
     var_expr   ::= '$' NUMBER (('+' | '-') NUMBER)?
+
+Variables
+---------
+``$k`` is a named variable.  In every OR-branch, its first occurrence on a
+positive activity must be a plain binding ``attr=$k``: it binds ``$k`` to
+that event's ``attr`` value.  Every later occurrence ``attr2 op $k[+-n]``
+compares the current event's ``attr2`` against the bound value (plus or
+minus the offset)::
+
+    A[x=$1] B[y=$1]       -> B.y == A.x
+    A[x=$1] B[y>=$1+5]    -> B.y >= A.x + 5
 
 Pair semantics
 --------------
@@ -31,16 +43,19 @@ A can precede B in a valid trace is emitted.  Self-pairs (A -> A) are excluded.
 Negation
 --------
 A negated element ``!x`` (or ``^x``) marks activity ``x`` as **forbidden**
-between the surrounding positive activities.  Negated activities are never
-pair endpoints; instead they populate the ``forbidden_between`` set of every
-pair whose positions span them::
+between its two neighbouring positive activities.  Negated activities are
+never pair endpoints; instead they populate the ``forbidden_between`` set of
+the pair formed by those two neighbours::
 
     a !b c       -> pair (a,c) with forbidden_between={b}
     a !(b||c) d  -> pair (a,d) with forbidden_between={b,c}   # OR is unioned
-    a !b c d     -> (a,c): forbidden={b}; (a,d): forbidden={b}; (c,d): forbidden={}
+    a !b c d     -> (a,c): forbidden={b}; (a,d): forbidden={}; (c,d): forbidden={}
 
-The CEP engine uses ``forbidden_between`` to reject candidates where any
-forbidden activity appears between ``pos_a`` and ``pos_b`` in the trace.
+Every match therefore satisfies each pair's set: no forbidden activity occurs
+between the selected source and target events.  ``a !b c d`` allows a ``b``
+between ``c`` and ``d``, so ``(a,d)`` carries no forbidden set.  Leading or
+trailing negations (``!b a c``, ``a c !b``) lie between no two positive
+activities and appear in no set; the CEP engine enforces them.
 
 Attribute constraints travel with each pair so that a downstream CEP
 engine can validate them against ``ActivityPairsIndex`` candidates.
@@ -101,13 +116,24 @@ class VarExpr:
 
 AttrValue = Union[StringLiteral, VarExpr]
 
+# Attribute comparison operators accepted inside ``[…]``.
+COMPARISON_OPS: Tuple[str, ...] = ("=", "!=", "<", "<=", ">", ">=")
+
 
 @dataclass(frozen=True)
 class AttrConstraint:
-    """A single ``name (= | !=) value`` constraint inside an activity's ``[…]``."""
+    """A single ``name op value`` constraint inside an activity's ``[…]``."""
     name: str
     value: AttrValue
-    op: str = "="          # "=" (equality) or "!=" (inequality)
+    op: str = "="          # one of COMPARISON_OPS
+
+    def is_binding(self) -> bool:
+        """True iff this constraint has the form ``name=$k`` (no offset)."""
+        return (
+            self.op == "="
+            and isinstance(self.value, VarExpr)
+            and self.value.op is None
+        )
 
     def __str__(self) -> str:
         return f"{self.name}{self.op}{self.value}"
@@ -263,6 +289,10 @@ class TT(Enum):
     OPT      = "OPT"
     EQ       = "EQ"
     NEQ      = "NEQ"      # != - attribute inequality
+    LE       = "LE"       # <=
+    GE       = "GE"       # >=
+    LT       = "LT"       # <
+    GT       = "GT"       # >
     COMMA    = "COMMA"
     STRING   = "STRING"
     VAR      = "VAR"
@@ -273,6 +303,10 @@ class TT(Enum):
 _RAW_PATTERNS: List[Tuple[TT, str]] = [
     (TT.OR,     r'\|\|'),
     (TT.NEQ,    r'!='),          # must precede NOT so '!=' wins over a lone '!'
+    (TT.LE,     r'<='),          # two-character comparisons precede '<' / '>'
+    (TT.GE,     r'>='),
+    (TT.LT,     r'<'),
+    (TT.GT,     r'>'),
     (TT.NOT,    r'[!^]'),
     (TT.STRING, r'"(?:[^"\\]|\\.)*"'),
     (TT.VAR,    r'\$\d+'),
@@ -374,6 +408,8 @@ def split_pattern_to_list(pattern: str) -> list:
             One dict per ``name=value`` annotation, each with keys:
 
             ``name`` : str  - attribute name
+            ``op``   : str  - ``"="``, ``"!="``, ``"<"``, ``"<="``,
+                              ``">"`` or ``">="``
             ``kind`` : ``"literal"`` | ``"variable"``
             ``value`` : str - the raw literal value (quotes stripped), or
                               the variable reference as a string
@@ -426,7 +462,7 @@ def _collect_activities(
             if isinstance(c.value, StringLiteral):
                 attrs.append({
                     "name":  c.name,
-                    "op":    c.op,                   # "=" or "!="
+                    "op":    c.op,                   # one of COMPARISON_OPS
                     "kind":  "literal",
                     "value": c.value.value,          # quotes already stripped
                 })
@@ -436,7 +472,7 @@ def _collect_activities(
                     raw += f"{c.value.op}{c.value.offset}"
                 attrs.append({
                     "name":  c.name,
-                    "op":    c.op,                   # "=" or "!="
+                    "op":    c.op,                   # one of COMPARISON_OPS
                     "kind":  "variable",
                     "value": raw,
                 })
@@ -572,17 +608,22 @@ class Parser:
         return ActivityNode(label=label, constraints=tuple(constraints))
 
     # attr_list ::= attr (',' attr)*
-    # attr      ::= LABEL ('=' | '!=') attr_value
+    # attr      ::= LABEL cmp_op attr_value
+    # cmp_op    ::= '=' | '!=' | '<' | '<=' | '>' | '>='
+    _CMP_TOKENS = (TT.EQ, TT.NEQ, TT.LT, TT.LE, TT.GT, TT.GE)
+
     def _attr_list(self) -> List[AttrConstraint]:
         attrs: List[AttrConstraint] = []
         while True:
             name = self._consume(TT.LABEL).value
-            if self._at(TT.NEQ):
-                self._consume(TT.NEQ)
-                op = "!="
-            else:
-                self._consume(TT.EQ)
-                op = "="
+            if not self._at(*self._CMP_TOKENS):
+                tok = self._peek()
+                raise SyntaxError(
+                    f"Expected comparison operator "
+                    f"({' '.join(COMPARISON_OPS)}), got {tok.type.value!r} "
+                    f"({tok.value!r}) at position {tok.pos}"
+                )
+            op = self._consume().value
             value = self._attr_value()
             attrs.append(AttrConstraint(name=name, value=value, op=op))
             if not self._at(TT.COMMA):
@@ -733,11 +774,11 @@ class RespondedPair:
     target_quantifier : Quantifier
         Effective repetition quantifier of the target in its branch.
     forbidden_between : Tuple[ActivityNode, ...]
-        Activities that must **not** appear between ``source`` and ``target``
-        in a matching trace.  Populated by ``!x`` / ``^x`` elements that
-        sit at positions strictly between source and target in the pattern.
-        The CEP engine is responsible for enforcing this constraint against
-        the ``ActivityPairsIndex`` candidates.
+        Activities that must **not** appear between the selected ``source``
+        and ``target`` events in a matching trace.  Populated by ``!x`` /
+        ``^x`` elements that sit between source and target in the pattern,
+        only when source and target are adjacent positive activities (empty
+        otherwise).  The CEP engine enforces the pattern's negations.
     branch_id : int
         0-based index of the OR-branch this pair originated from.
         Pairs from different branches may share the same label-pair but
@@ -818,9 +859,10 @@ def _pairs_from_sequence(
     Generate all ordered, non-self responded pairs from one linear sequence.
 
     Only **positive** (non-negated) activities can be pair endpoints.
-    For each pair of positive positions ``i < j``, every negated
-    ``BoundActivity`` at a position strictly between ``i`` and ``j``
-    contributes to the pair's ``forbidden_between`` set.
+    For a pair of *adjacent* positive positions ``i < j`` (no positive
+    activity between them), every negated ``BoundActivity`` strictly
+    between ``i`` and ``j`` contributes to the pair's ``forbidden_between``
+    set; non-adjacent pairs get an empty set.
     """
     pairs: List[RespondedPair] = []
     # Only positive activities are pair endpoints
@@ -841,12 +883,16 @@ def _pairs_from_sequence(
             )
         for jj in range(ii + 1, n):
             i, j = pos_indices[ii], pos_indices[jj]
-            # Collect negated activities strictly between i and j
+            # A negation constrains only the gap between its two neighbouring
+            # positive activities, so only adjacent positive endpoints carry
+            # it.  For non-adjacent endpoints (e.g. (a,d) in 'a !x c d') the
+            # negation applies to a sub-gap whose bounds the pair does not
+            # know, so attaching it would forbid valid matches.
             forbidden: Tuple[ActivityNode, ...] = tuple(
                 seq[k].activity
                 for k in range(i + 1, j)
                 if seq[k].negated
-            )
+            ) if jj == ii + 1 else ()
             pairs.append(
                 RespondedPair(
                     source=seq[i].activity,
@@ -935,9 +981,47 @@ def parse_pattern(pattern: str) -> PatternNode:
     Raises
     ------
     SyntaxError
-        On any tokenisation or grammar error.
+        On any tokenisation or grammar error, or when a variable is used
+        before it is bound (see :func:`validate_variables`).
     """
-    return Parser(tokenize(pattern)).parse()
+    ast = Parser(tokenize(pattern)).parse()
+    validate_variables(ast)
+    return ast
+
+
+def validate_variables(ast: PatternNode) -> None:
+    """
+    Check that every variable is bound before it is used.
+
+    In each OR-branch, positive activities are scanned left to right; the
+    first constraint mentioning ``$k`` must be a plain binding
+    ``attr=$k``.  Constraints on negated activities neither bind nor use
+    variables and are skipped.
+
+    Raises
+    ------
+    SyntaxError
+        If, in some branch, ``$k`` first appears in a comparison other than
+        a plain ``=`` binding (e.g. ``attr>$k`` or ``attr=$k+5``).
+    """
+    for seq in _linearise(ast):
+        bound: set = set()
+        for ba in seq:
+            if ba.negated:
+                continue
+            for c in ba.activity.constraints:
+                if not isinstance(c.value, VarExpr):
+                    continue
+                k = c.value.var_id
+                if k in bound:
+                    continue
+                if not c.is_binding():
+                    raise SyntaxError(
+                        f"Variable ${k} is used in '{ba.activity.label}[{c}]' "
+                        f"before it is bound: its first occurrence in every "
+                        f"OR-branch must be a plain binding '{c.name}=${k}'"
+                    )
+                bound.add(k)
 
 
 def extract_responded_pairs(pattern: str) -> List[RespondedPair]:
@@ -999,36 +1083,83 @@ def extract_responded_pairs(pattern: str) -> List[RespondedPair]:
     results = [_pairs_from_sequence(seq, branch_id) for branch_id, seq in enumerate(sequences)]
     return results
 
+#: Label placeholder in retrieval pairs meaning "any activity".
+WILDCARD = "*"
+
+
 def extract_info_pairs(pattern):
     """
-    Adding self pairs for attributes or negation to better inform CEP
+    Auxiliary retrieval pairs ``(source, target, branch_id)`` that fetch the
+    events the CEP engine needs but the responded pairs do not cover:
+
+    - a self-pair ``(X, X)`` for every activity with attribute constraints,
+      a negation, or a repeating quantifier;
+    - for every negated activity ``X``, ``(P, X)`` and ``(P, P)`` for every
+      positive activity ``P`` that can directly precede it in a match (the
+      nearest one before it and, if that one may be absent, the next ones
+      back until one that cannot); and ``(X, N)`` for every ``N`` that can
+      directly follow it, when some match has no positive activity before
+      it. ``(P, X)`` / ``(X, N)`` fetch the occurrences of ``X`` inside the
+      gap; ``(P, P)`` fetches the last ``P`` before an ``X``-free stretch,
+      which the responded pairs, keeping only the first ``P``, can miss;
+    - wildcard pairs ``(*, X)`` and ``(X, *)`` for every positive activity
+      ``X`` that can be the only positive activity of a match, i.e. every
+      other positive activity of its branch may be absent (``*`` / ``?``).
+      ``X`` then belongs to no responded pair of that match, so its
+      occurrences can only be fetched through pairs with any other activity.
+      ``WILDCARD`` (``"*"``) stands for any activity label.
     """
     ast = parse_pattern(pattern)
     sequences = _linearise(ast)
     attribute_pairs = set()
     for branch_id, seq in enumerate(sequences):
+        positive_idx = [k for k, ba in enumerate(seq) if not ba.negated]
+        for k in positive_idx:
+            others = [seq[j] for j in positive_idx if j != k]
+            if all(o.quantifier.can_skip() for o in others):
+                label = seq[k].activity.label
+                attribute_pairs.add((WILDCARD, label, branch_id))
+                attribute_pairs.add((label, WILDCARD, branch_id))
+
         for idx, boundActivity in enumerate(seq):
             if boundActivity.activity.constraints or boundActivity.negated or boundActivity.quantifier in (Quantifier.PLUS, Quantifier.STAR):
                 attribute_pairs.add((boundActivity.activity.label, boundActivity.activity.label, branch_id))
             if boundActivity.negated:
-                # Find nearest non-negated predecessor
-                prev_positive = next(
-                    (seq[k] for k in range(idx - 1, -1, -1) if not seq[k].negated),
-                    None,
-                )
-                # Find nearest non-negated successor
-                next_positive = next(
-                    (seq[k] for k in range(idx + 1, len(seq)) if not seq[k].negated),
-                    None,
-                )
-                if prev_positive is not None:
-                    attribute_pairs.add((prev_positive.activity.label, boundActivity.activity.label))
-                elif next_positive is not None:
-                    # No positive predecessor - anchor to the next positive event instead
-                    attribute_pairs.add((boundActivity.activity.label, next_positive.activity.label))
-    
+                forbidden = boundActivity.activity.label
+                left, left_bounded = _gap_neighbours(seq, range(idx - 1, -1, -1))
+                right, _ = _gap_neighbours(seq, range(idx + 1, len(seq)))
+                for p in left:
+                    # (P, X) fetches the first X after every P; (P, P) fetches
+                    # every P, including the last one before an X-free stretch.
+                    attribute_pairs.add((p, forbidden, branch_id))
+                    attribute_pairs.add((p, p, branch_id))
+                if not left_bounded:
+                    # In some match no positive precedes the gap: anchor the
+                    # forbidden activity to what can follow it instead.
+                    for n in right:
+                        attribute_pairs.add((forbidden, n, branch_id))
+
     return attribute_pairs
-    
+
+
+def _gap_neighbours(seq, scan):
+    """Positive activities that can sit right next to a negation gap.
+
+    Walks ``scan`` away from the gap and collects every positive activity up
+    to and including the first one that cannot be absent. Returns the labels
+    and whether such a required activity was reached, i.e. whether every
+    match has a positive activity on this side of the gap.
+    """
+    labels = []
+    for k in scan:
+        if seq[k].negated:
+            continue
+        labels.append(seq[k].activity.label)
+        if not seq[k].quantifier.can_skip():
+            return labels, True
+    return labels, False
+
+
 
 def extract_siesta_pairs(pattern: str) -> List[List[BoundActivity]]:
     ast = parse_pattern(pattern)

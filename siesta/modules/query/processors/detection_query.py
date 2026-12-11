@@ -6,7 +6,7 @@ from siesta.model.StorageModel import MetaData
 from typing import Dict, Any
 from pyspark.sql import functions as F
 from pyspark.sql.functions import col
-from siesta.modules.query.parse_seql import Quantifier as SeqlQuantifier, RespondedPair, extract_info_pairs, parse_pattern, extract_responded_pairs
+from siesta.modules.query.parse_seql import Quantifier as SeqlQuantifier, RespondedPair, WILDCARD, extract_info_pairs, extract_siesta_pairs, parse_pattern, extract_responded_pairs
 from siesta.modules.query.CEP_adapter import find_occurrences_dsl
 import json
 import logging
@@ -21,7 +21,10 @@ def detect(pattern: str, config: Dict[str, Any], metadata: MetaData):
     support_threshold = config.get("support_threshold", 0.0)
 
     # lf optimizer
-    pair_branches = set(extract_responded_pairs(pattern))
+    # Keep the full list: RespondedPair equality ignores branch_id, so a set
+    # would drop a pair that occurs in several OR-branches from all but one.
+    pair_branches = extract_responded_pairs(pattern)
+    n_branches = len(extract_siesta_pairs(pattern))
 
     branch_required: dict[int, set[tuple[str, str]]] = {}
     for rp in pair_branches:
@@ -46,11 +49,12 @@ def detect(pattern: str, config: Dict[str, Any], metadata: MetaData):
 
     tagged_df = index_table.where(all_pred)
 
-    # Per branch pruning
+    # Per branch pruning.  A branch without required pairs (a single positive
+    # activity, or only optional ones) admits any trace with retrieved data,
+    # so pruning is only possible when every branch has required pairs.
     branch_pruned_dfs = []
-    for bid, required_2d in branch_required.items():
-        if not required_2d:
-            continue
+    can_prune = all(branch_required.get(bid) for bid in range(n_branches))
+    for bid, required_2d in (branch_required.items() if can_prune else []):
         branch_pred = build_exact_pair_predicate(required_2d)
         branch_pruned = (
             tagged_df
@@ -64,7 +68,7 @@ def detect(pattern: str, config: Dict[str, Any], metadata: MetaData):
         branch_pruned_dfs.append(branch_pruned)
 
     if not branch_pruned_dfs:
-        # No required pairs (e.g. all STAR) -> every trace with matching data qualifies
+        # Some branch has no required pairs -> every trace with matching data qualifies
         pruned_trace_ids = tagged_df.select("trace_id").distinct()
     elif len(branch_pruned_dfs) == 1:
         pruned_trace_ids = branch_pruned_dfs[0].distinct()
@@ -140,18 +144,35 @@ def build_exact_pair_predicate(pairs_2d: set[tuple[str, str]]):
     Strategy: group all allowed targets per source, then emit one clause per
     source:  (source == A AND target IN {C}) OR (source == B AND target IN {D})
     This is equivalent to an exact-pair membership check without a join.
+
+    WILDCARD ("*") on either side matches any label:
+    (*, B) -> target == B,  (B, *) -> source == B.
     """
     # Group all allowed targets by their source activity
     # e.g. {(A,C),(A,D),(B,E)} -> {A: {C,D}, B: {E}}
     by_source: dict[str, set[str]] = {}
+    any_target: set[str] = set()   # (s, *)
+    any_source: set[str] = set()   # (*, t)
     for s, t in pairs_2d:
-        by_source.setdefault(s, set()).add(t)
+        if s == WILDCARD and t == WILDCARD:
+            return F.lit(True)
+        if t == WILDCARD:
+            any_target.add(s)
+        elif s == WILDCARD:
+            any_source.add(t)
+        else:
+            by_source.setdefault(s, set()).add(t)
 
     # One conjunctive clause per source: (source == s AND target IN allowed_targets)
     clauses = [
         (F.col("source") == s) & F.col("target").isin(list(targets))
         for s, targets in by_source.items()
+        if s not in any_target
     ]
+    if any_target:
+        clauses.append(F.col("source").isin(sorted(any_target)))
+    if any_source:
+        clauses.append(F.col("target").isin(sorted(any_source)))
     # If no pairs were provided, nothing should match
     if not clauses:
         return F.lit(False)
