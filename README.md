@@ -30,6 +30,8 @@ those three fields, and Siesta builds indexes that every later request reuses.
 - **Mine** Declare constraints, i.e. the rules that traces follow ("every *paid* is followed by *shipped*").
 - **Analyse** loops, durations, bottlenecks and deviations, compare groups of traces, and
   discover process models (BPMN, Petri net, directly-follows graph).
+- **Follow** each request as a task: its pid comes at once, and its result can still be retrieved
+  if the connection drops. Tasks can be listed and cancelled.
 
 It runs on Apache Spark and S3-compatible storage, on one machine or a cluster, and is used
 through a REST API, a command line or a [web UI](ui/README.md).
@@ -279,13 +281,18 @@ original file.
 
 ## Architecture
 
-![Siesta architecture: the API and its modules run Spark jobs over tables behind an abstract StorageManager](siesta-architecture.svg)
+![Siesta architecture: the API and its modules run as tasks and run Spark jobs over tables behind an abstract StorageManager](siesta-architecture.svg)
 
 Siesta is one Python process. It serves the API, loads the modules and drives Spark, which runs
 inside that process by default or on a standalone cluster. Modules reach each log's tables through
 the abstract `StorageManager`. The default backend, `S3Manager`, keeps them under
 `<storage_namespace>/<log_name>/` in MinIO or another S3-compatible store;
 [other backends](#add-a-storage-backend) can be added.
+
+Each request runs as a task in that process. The task manager starts it, answers with its pid at
+once and stores its state and result in `output/tasks`, so the result outlives the connection and a
+restart. Requests that change the same log wait for each other; different logs are processed in
+parallel.
 
 ## Configuration
 
