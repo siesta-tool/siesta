@@ -237,4 +237,6 @@ demo-eval/*jsonl
 bpic*
 config/los_aug_workflow.json
 
-analysis/*
+analysis/
+
+seql-eval/
