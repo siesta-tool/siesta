@@ -260,6 +260,41 @@ class StorageManager(ABC):
         pass
     
     @abstractmethod
+    def begin_indexing_step(self, metadata: MetaData, step: str, batch_id: Any, tables: list[str]) -> bool:
+        """
+        Start a group of writes that must take effect completely or not at all.
+
+        Remembers the current state of the tables until end_indexing_step. If the step's previous
+        attempt did not get that far (e.g. the process was killed), its writes are undone first.
+
+        Args:
+            metadata: MetaData object identifying the log
+            step: Name of the step; a step never runs twice at the same time for a log
+            batch_id: Identifies the batch, so that a repeated one is recognised
+            tables: Names of the tables that the step writes to
+
+        Returns:
+            False if this batch was already completed and must be skipped, True otherwise
+        """
+        pass
+
+    @abstractmethod
+    def end_indexing_step(self, metadata: MetaData, step: str, batch_id: Any) -> None:
+        """Mark the step as completed, which makes its writes permanent."""
+        pass
+
+    @abstractmethod
+    def rollback_indexing_step(self, metadata: MetaData, step: str) -> None:
+        """Undo the writes of the step if it was started but not completed."""
+        pass
+
+    @abstractmethod
+    def get_indexing_step_state(self, metadata: MetaData, step: str) -> str | None:
+        """'unfinished' if the step was started but not completed, 'done' if its last run
+        was completed or undone, None if the log never had such a step."""
+        pass
+
+    @abstractmethod
     def write_metadata_table(self, metadata: Any) -> None:
         """
         Persist metadata to the database.
@@ -299,7 +334,8 @@ class StorageManager(ABC):
     @abstractmethod
     def read_last_checked_table(self, metadata: Any) -> DataFrame:
         """
-        Load data from the LastCheckedTable, containing the last timestamp per event type pair per trace.
+        Load data from the LastCheckedTable, containing where the last occurrence of each event
+        type pair ended in each trace: its timestamp and its position (null if not recorded).
         
         Args:
             metadata: MetaData object containing the metadata
@@ -326,7 +362,7 @@ class StorageManager(ABC):
         Store new records for last checked timestamps back in the database.
         
         Args:
-            last_checked: DataFrame containing timestamp of last completion for each event type pair per trace
+            last_checked: DataFrame containing timestamp and position of last completion for each event type pair per trace
             metadata: MetaData object containing the metadata
         """
         pass
@@ -349,7 +385,8 @@ class StorageManager(ABC):
     @abstractmethod
     def write_sequence_table(self, events_df: DataFrame, metadata: MetaData) -> None:
         """
-        Write traces to the SequenceTable. Updates the metadata object.
+        Add events to the SequenceTable. Events that are already stored (same trace, activity
+        and position) are skipped, so that a batch can be written again after a failure.
         
         Args:
             events_df: DataFrame containing traces with new events
@@ -358,13 +395,14 @@ class StorageManager(ABC):
         pass
     
     @abstractmethod
-    def write_activity_index(self, events_df: DataFrame, metadata: MetaData) -> None:
+    def write_activity_index(self, events_df: DataFrame, metadata: MetaData, batch_id: int | None = None) -> None:
         """
-        Write events to the activity index table. Updates the metadata object.
+        Write events to the activity index table.
         
         Args:
             events_df: DataFrame containing newly indexed events in activity index index form
             metadata: MetaData object containing the metadata
+            batch_id: Streaming batch the events belong to; a batch that was already written is skipped
         """
         pass
     

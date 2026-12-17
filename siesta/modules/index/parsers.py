@@ -18,46 +18,59 @@ logger = logging.getLogger(__name__)
 
 from siesta.model.StorageModel import MetaData
 
+# Name of the all-or-nothing step that stores a streaming batch (StorageManager.begin_indexing_step)
+SEQUENCE_STEP = "stream_sequence"
+
 def update_event_positions(eventsDF: DataFrame, metadata: MetaData):
 
     storage_manager = get_storage_manager()
     eventsDF = eventsDF.sort("start_timestamp")
     # Cache the current trace metadata to prevent re-reading after overwrite
     trace_metadata_table = storage_manager.read_trace_metadata_table(metadata).cache()
-    trace_metadata_table.count()  # Force materialization before overwrite
-    updated_events_df = eventsDF\
-        .join(trace_metadata_table, on="trace_id", how="left")\
-        .withColumn("position", F.col("position") + F.coalesce(F.col("max_pos"), F.lit(-1)) + 1)\
-        .drop("max_pos")\
-        .localCheckpoint()  # Materialize to decouple from trace_metadata_table
-    updates_to_apply = updated_events_df.groupBy("trace_id").agg(F.max("position").alias("max_pos"))
+    try:
+        trace_metadata_table.count()  # Force materialization before overwrite
+        updated_events_df = eventsDF\
+            .join(trace_metadata_table, on="trace_id", how="left")\
+            .withColumn("position", F.col("position") + F.coalesce(F.col("max_pos"), F.lit(-1)) + 1)\
+            .drop("max_pos")\
+            .localCheckpoint()  # Materialize to decouple from trace_metadata_table
+        updates_to_apply = updated_events_df.groupBy("trace_id").agg(F.max("position").alias("max_pos"))
 
-    updated_metadata_table = trace_metadata_table\
-        .join(updates_to_apply, on="trace_id", how="outer")\
-        .select("trace_id",F.coalesce(updates_to_apply["max_pos"], trace_metadata_table["max_pos"])\
-        .alias("max_pos"))
-    
-    storage_manager.write_trace_metadata_table(updated_metadata_table, metadata)
-    trace_metadata_table.unpersist()
+        updated_metadata_table = trace_metadata_table\
+            .join(updates_to_apply, on="trace_id", how="outer")\
+            .select("trace_id",F.coalesce(updates_to_apply["max_pos"], trace_metadata_table["max_pos"])\
+            .alias("max_pos"))
+
+        storage_manager.write_trace_metadata_table(updated_metadata_table, metadata)
+    finally:
+        # Also after a failure: a retry must not see this copy of the table
+        trace_metadata_table.unpersist()
 
     return updated_events_df
     
 def process_events_batch(preprocess_config: Dict, batch_df, batch_id=None, metadata: MetaData = None) -> DataFrame | None:
     """
     Core processing logic for event batches; parses and stores events in Sequence Table.
+    Spark repeats a batch that it could not confirm, under the same batch_id.
     Args:
         batch_df: DataFrame containing the batch of events
-        batch_id: Optional batch identifier for logging
+        batch_id: Identifier of the streaming batch
     """
     if batch_df.isEmpty():
         return
     try:
+        storage = get_storage_manager()
+        # The sequence table is not rolled back, because other streams read from it. A repeated
+        # batch gets the same positions again, so write_sequence_table skips what is stored.
+        if not storage.begin_indexing_step(metadata, SEQUENCE_STEP, batch_id, ["trace_metadata_table"]):
+            return
         event_config = EventConfig.from_preprocess_config(preprocess_config, "json")
         events_df = _parse_rows(event_config, batch_df)
 
         events_df = update_event_positions(events_df, metadata)
 
-        get_storage_manager().write_sequence_table(events_df, metadata)
+        storage.write_sequence_table(events_df, metadata)
+        storage.end_indexing_step(metadata, SEQUENCE_STEP, batch_id)
         events_df.unpersist()  # Release checkpointed data
     except Exception as e:
         batch_info = f"batch {batch_id}" if batch_id is not None else "batch"

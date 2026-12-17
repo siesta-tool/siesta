@@ -24,6 +24,10 @@ def _minio_reachable(host="localhost", port=9000, timeout=2):
         return False
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "slow: takes several minutes; skip with -m 'not slow'")
+
+
 @pytest.fixture(scope="session")
 def siesta_app():
     """Initialize Siesta framework with local Spark for testing."""

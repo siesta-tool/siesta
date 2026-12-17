@@ -276,7 +276,9 @@ Last_Checked_table_schema = StructType([
             StructField("trace_id", StringType(), True),
             StructField("source", StringType(), False),
             StructField("target", StringType(), False),
-            StructField("last_checked_moment", IntegerType(), False)
+            StructField("last_checked_moment", IntegerType(), False),
+            # Null in rows written before this column existed
+            StructField("last_checked_position", IntegerType(), True)
 ])
 
 count_table_schema = StructType([

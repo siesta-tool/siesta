@@ -1,5 +1,7 @@
 import argparse
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Annotated, Any, Dict
 from fastapi import Form, UploadFile
@@ -16,6 +18,10 @@ from pyspark.sql import SparkSession
 import json
 import logging
 logger = logging.getLogger(__name__)
+
+# Indexing requests run one at a time: they share this module's state, and an upload that
+# finds another one unfinished treats it as crashed and undoes it.
+_indexing_lock = threading.Lock()
 
 
 class IndexConfig(BaseModel):
@@ -137,7 +143,14 @@ class Indexing(SiestaModule):
         - `composite_separator` *(str, default: `"::"`)* - separator used to join source column
           values when a `field_mappings` entry is a list of columns.
         - `timestamp_fields` *(list, default: `["start_timestamp"]`)* - fields to parse as Unix epoch seconds.
+
+        A file is indexed completely or not at all: if the request fails, its events are removed
+        again and the same file can be posted once more.
         """
+        with _indexing_lock:
+            return self._api_run(index_config, log_file)
+
+    def _api_run(self, index_config: str, log_file: UploadFile | None) -> Any:
         logger.info(f"{self.name} is running via API request.")
 
         self.siesta_config = get_system_config()
@@ -147,8 +160,8 @@ class Indexing(SiestaModule):
         if log_file is None:
             if not self.index_config.get("enable_streaming", False):
                 return {"code": 400, "message": "Indexing: No log file uploaded for batch processing and streaming not enabled. Aborting."}
-            if self._is_streaming():
-                return {"code": 400, "message": f"Indexing: Log '{self.index_config['log_name']}' is already being streamed."}
+        if self._is_streaming():
+            return {"code": 400, "message": f"Indexing: Log '{self.index_config['log_name']}' is being streamed."}
 
         self.storage.initialize_db(self.index_config)
 
@@ -167,6 +180,8 @@ class Indexing(SiestaModule):
                 return {"code": 400, "message": "Indexing: Uploaded log file has no filename. Aborting."}
             # Ensure batch mode in case of file upload
             self.index_config["enable_streaming"] = False          
+            if self._has_interrupted_stream():
+                return {"code": 400, "message": f"Indexing: {self._interrupted_stream_message()}"}
             logger.info(f"Indexing: Running indexing with args: {self.index_config}")
             self.index_config["log_path"] = upload_log_file_object(self.index_config, log_file, log_file.filename)
             start_time = time.time()
@@ -231,6 +246,15 @@ class Indexing(SiestaModule):
             query.stop()
         return False
 
+    def _has_interrupted_stream(self) -> bool:
+        """Whether streaming stopped halfway through a batch, which only the stream can finish."""
+        log = MetaData(self.index_config["storage_namespace"], log_name=self.index_config["log_name"])
+        return any(self.storage.get_indexing_step_state(log, step) == "unfinished" for step in STREAM_STEPS)
+
+    def _interrupted_stream_message(self) -> str:
+        return (f"The stream of log '{self.index_config['log_name']}' was interrupted. Start it again so that it "
+                "finishes its last batch before indexing a file, or set clear_existing to start over.")
+
     def _load_index_config(self, config: Dict[str, Any]):
         self.index_config = DEFAULT_INDEX_CONFIG.copy()
         self.index_config.update(config)
@@ -248,33 +272,46 @@ class Indexing(SiestaModule):
         # # Load existing metadata from storage if available
         self.storage.read_metadata_table(self.metadata) 
 
-        seq_df = timed(build_sequence_table, "Indexing.", index_config=self.index_config, metadata=self.metadata)
-        activity_index_df = timed(build_activity_index, "Indexing.", events_df=seq_df, metadata=self.metadata)
-        
-        # seq_df (checkpointed in update_event_positions) is no longer needed in batch mode
-        if not isinstance(seq_df, StreamingQuery):
-            seq_df.unpersist()
+        if self.index_config.get("enable_streaming", False):
+            self.storage.rollback_indexing_step(self.metadata, UPLOAD_STEP)
+            seq_job = timed(build_sequence_table, "Indexing.", index_config=self.index_config, metadata=self.metadata)
+            activity_job = timed(build_activity_index, "Indexing.", events_df=seq_job, metadata=self.metadata)
+            build_last_checked_index_and_count_streamed(self.index_config, self.metadata, batch_activity_index_df=activity_job)
+            return
 
-        if isinstance(activity_index_df, StreamingQuery):
-            build_last_checked_index_and_count_streamed(self.index_config, self.metadata, batch_activity_index_df=activity_index_df)
-        else:
-            pairs_df, _ = timed(build_last_checked_table, "Indexing.", self.index_config, self.metadata, batch_activity_index_df=activity_index_df)
-            # pairs_df is cached inside build_last_checked_table
-            
-            timed(build_pairs_index, "Indexing.", self.index_config, self.metadata, pairs_df)
+        if self._has_interrupted_stream():
+            raise RuntimeError(self._interrupted_stream_message())
 
-            timed(build_count_table, "Indexing.", self.index_config, self.metadata, pairs_df)
-
+        upload_id = uuid.uuid4().hex
+        self.storage.begin_indexing_step(self.metadata, UPLOAD_STEP, upload_id, UPLOAD_TABLES)
+        try:
+            self._index_file()
+            update_log_totals(self.metadata)
             self.storage.write_metadata_table(self.metadata)
+        except Exception:
+            logger.error("Indexing failed, removing the events of this file again.")
+            try:
+                self.storage.rollback_indexing_step(self.metadata, UPLOAD_STEP)
+            except Exception as e:
+                logger.error(f"Could not roll back; the next indexing run of this log will do it: {e}")
+            raise
+        self.storage.end_indexing_step(self.metadata, UPLOAD_STEP, upload_id)
 
-            # Release the memory occupied by pairs_df now it's not needed
-            pairs_df.unpersist()
+        # Release cached data and Delta metadata after batch processing
+        spark_cleanup()
 
-            # Release cached data and Delta metadata after batch processing
-            spark_cleanup()
+    def _index_file(self):
+        """Add the events of the configured file to all index tables."""
+        seq_df = timed(build_sequence_table, "Indexing.", index_config=self.index_config, metadata=self.metadata)
+        timed(build_activity_index, "Indexing.", events_df=seq_df, metadata=self.metadata)
 
-            # In CLI mode, we want to keep streaming jobs alive until termination
-            if caller == "cli" and self.index_config.get("enable_streaming", False):
-                get_spark_session().streams.awaitAnyTermination()
+        # pairs_df is cached inside build_last_checked_table
+        pairs_df, _ = timed(build_last_checked_table, "Indexing.", self.index_config, self.metadata, batch_activity_index_df=seq_df)
 
- 
+        timed(build_pairs_index, "Indexing.", self.index_config, self.metadata, pairs_df)
+
+        timed(build_count_table, "Indexing.", self.index_config, self.metadata, pairs_df)
+
+        # Release the memory occupied by the cached tables now they are not needed
+        pairs_df.unpersist()
+        seq_df.unpersist()

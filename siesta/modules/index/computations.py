@@ -93,7 +93,7 @@ def extract_last_checked_and_all_pairs(updated_sequence_table_DF: DataFrame, pre
     else:
         last_checkedRDD_grouped = last_checkedRDD.map(lambda row: (
             row.trace_id,
-            (row.source, row.target, row.last_checked_moment)
+            (row.source, row.target, row.last_checked_moment, row.last_checked_position)
         )).groupByKey()
         
         full = trace_rdd.groupByKey().leftOuterJoin(last_checkedRDD_grouped).map(
@@ -112,13 +112,14 @@ def extract_last_checked_and_all_pairs(updated_sequence_table_DF: DataFrame, pre
 
     return pairs_df, merged_last_checked_df
 
-def _calculate_pairs_stnm(activity_index: Tuple[Trace_ID, Iterable[Event]], last: Optional[Iterable[Tuple[str, str, int]]] | None, lookback: Tuple[int, LookbackType]) -> Tuple[List[Tuple], List[Tuple]]:
+def _calculate_pairs_stnm(activity_index: Tuple[Trace_ID, Iterable[Event]], last: Optional[Iterable[Tuple[str, str, int, Optional[int]]]], lookback: Tuple[int, LookbackType]) -> Tuple[List[Tuple], List[Tuple]]:
     """
     Extract the event type pairs from the activity index.
 
     Args:
         activity_index: The complete activity index.
-        last: The list with all the last timestamps that correspond to this event.
+        last: For each event type pair (source, target), the timestamp and position where its last
+            indexed occurrence ended.
         lookback: The parameter that describes the maximum time or position difference between 
             two events in a pair.
     
@@ -140,8 +141,8 @@ def _calculate_pairs_stnm(activity_index: Tuple[Trace_ID, Iterable[Event]], last
     # Build lastMap from last_checked
     last_map = {}
     if last:
-        for eventA, eventB, timestamp in last:
-            last_map[(eventA, eventB)] = timestamp
+        for eventA, eventB, timestamp, position in last:
+            last_map[(eventA, eventB)] = (timestamp, position)
     
     # Get all unique event types
     all_events = list(activity_index_map.keys())
@@ -159,19 +160,19 @@ def _calculate_pairs_stnm(activity_index: Tuple[Trace_ID, Iterable[Event]], last
         if not ts1 or not ts2:
             continue
         
-        last_checked_ts = last_map.get((key1, key2), None)
+        last_checked = last_map.get((key1, key2), None)
         
         # Detect all occurrences of this event type pair
-        nres = createTuples(key1, key2, ts1, ts2, lookback, last_checked_ts, trace_id)
+        nres = createTuples(key1, key2, ts1, ts2, lookback, last_checked, trace_id)
         
         # If there are any, append them and keep the last timestamp
         if nres:
             new_last_checked.append(nres[-1])
             results.extend(nres)
     
-    # Convert to last_checked format: (eventA, eventB, trace_id, timestamp)
+    # Convert to last_checked format
     last_checked_list = [
-        (x[2], x[0], x[1], x[4])  # trace_id, eventA, eventB, timestampB 
+        (x[2], x[0], x[1], x[4], x[6])  # trace_id, eventA, eventB, timestampB, positionB
         for x in new_last_checked
     ]
     
@@ -184,11 +185,18 @@ def createTuples(
     e_source: List[Tuple[int, int, str]], 
     e_target: List[Tuple[int, int, str]],
     lookback: Tuple[int, LookbackType], 
-    last_checked: Optional[int],
+    last_checked: Optional[Tuple[int, Optional[int]]],
     trace_id: str
 ) -> List[Tuple[str, str, str, str, str, int, int]]:
     """
     Creates event type pair tuples following Skip-till-next-match policy.
+
+    Takes all events of the trace, also those of earlier batches: which events pair up depends
+    on the pairs before them. Only pairs that end after last_checked are returned, the others
+    are already indexed. This way the pairs do not depend on how the events were batched.
+
+    last_checked is a (timestamp, position). Positions decide, because events of the same second
+    have equal timestamps; the timestamp is only used if the position is unknown (None).
     
     Returns:
         List of tuples: (eventA, eventB, trace_id, timestampA, timestampB, posA, posB)
@@ -197,12 +205,15 @@ def createTuples(
     lookback_number = lookback[0]
     prev = None
     i = 0
+
+    def is_new(ts: int, pos: int) -> bool:
+        if last_checked is None:
+            return True
+        last_ts, last_pos = last_checked
+        return pos > last_pos if last_pos is not None else ts > last_ts
     
     for ea_ts, ea_pos, ea_attr in e_source:
-        # Evaluate based on previous and last_checked
-        if ((prev is None or ea_ts >= prev) and 
-            (last_checked is None or ea_ts > last_checked)):
-            
+        if prev is None or ea_ts >= prev:
             stop = False
             while i < len(e_target) and not stop:
                 eb_ts, eb_pos, eb_attr = e_target[i]
@@ -215,13 +226,15 @@ def createTuples(
                     if lookback[1] == "index":
                         if eb_pos - ea_pos <= lookback_number:
                             # Lookback satisfied, create pair
-                            pairs.append((key1, key2, trace_id, ea_ts, eb_ts, ea_pos, eb_pos, ea_attr, eb_attr))
+                            if is_new(eb_ts, eb_pos):
+                                pairs.append((key1, key2, trace_id, ea_ts, eb_ts, ea_pos, eb_pos, ea_attr, eb_attr))
                             prev = eb_ts
                             i += 1
                     else:
                         if eb_ts - ea_ts <= lookback_number:
                             # Lookback satisfied, create pair
-                            pairs.append((key1, key2, trace_id, ea_ts, eb_ts, ea_pos, eb_pos, ea_attr, eb_attr))
+                            if is_new(eb_ts, eb_pos):
+                                pairs.append((key1, key2, trace_id, ea_ts, eb_ts, ea_pos, eb_pos, ea_attr, eb_attr))
                             prev = eb_ts
                             i += 1
                     stop = True
@@ -313,7 +326,7 @@ def update_last_checked(previous_last_checked: DataFrame|None, current_last_chec
         unchanged = previous_last_checked.join(
             updated_trace_ids, on="trace_id", how="left_anti"
         )
-        merged_last_checked_df = unchanged.union(current_last_checked)
+        merged_last_checked_df = unchanged.unionByName(current_last_checked)
     else:
         merged_last_checked_df = current_last_checked
 

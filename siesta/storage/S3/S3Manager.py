@@ -1,4 +1,5 @@
 import datetime
+import json
 from typing import Any, Dict
 import boto3
 from botocore.exceptions import ClientError
@@ -16,9 +17,18 @@ from siesta.core.config import get_system_config
 import siesta.core.sparkManager as SparkManager
 from delta.tables import DeltaTable
 from py4j.protocol import Py4JJavaError
+from pyspark.errors import AnalysisException
 
 import logging
 logger = logging.getLogger(__name__)
+
+
+def _is_missing_table(error: Exception) -> bool:
+    """Whether a read failed because the table, or its bucket, does not exist."""
+    if isinstance(error, AnalysisException):
+        return error.getCondition() in ("PATH_NOT_FOUND", "DELTA_TABLE_NOT_FOUND")
+    return isinstance(error, Py4JJavaError) and "UnknownStoreException" in str(error.java_exception)
+
 
 class S3Manager(StorageManager):
     
@@ -136,7 +146,9 @@ class S3Manager(StorageManager):
         try:
             self.spark.read.format("delta").load(metadata.sequence_table_path)
             logger.info(f"Sequence table already exists at {metadata.sequence_table_path}")
-        except Exception:
+        except Exception as e:
+            if not _is_missing_table(e):
+                raise  # creating it now would wipe an existing table
             logger.info(f"Sequence table does not exist, will create new one")
 
             empty_seq_df = self.spark.createDataFrame([], schema=Event.get_schema())
@@ -150,7 +162,9 @@ class S3Manager(StorageManager):
         try:
             self.spark.read.format("delta").load(metadata.trace_metadata_table_path)
             logger.info(f"Trace Metadata table already exists at {metadata.trace_metadata_table_path}")
-        except Exception:
+        except Exception as e:
+            if not _is_missing_table(e):
+                raise  # creating it now would wipe an existing table
             logger.info(f"Trace Metadata table does not exist, will create new one")
 
             empty_trace_mtd_df = self.spark.createDataFrame([], schema=Trace_metadata_table_schema)
@@ -164,7 +178,9 @@ class S3Manager(StorageManager):
         try:
             self.spark.read.format("delta").load(metadata.last_checked_table_path)
             logger.info(f"Last Checked table already exists at {metadata.last_checked_table_path}")
-        except Exception:
+        except Exception as e:
+            if not _is_missing_table(e):
+                raise  # creating it now would wipe an existing table
             logger.info(f"Last Checked table does not exist, will create new one")
 
             empty_last_checked_df = self.spark.createDataFrame([], schema=Last_Checked_table_schema)
@@ -178,7 +194,9 @@ class S3Manager(StorageManager):
         try:
             self.spark.read.format("delta").load(metadata.pairs_index_path)
             logger.info(f"Pairs Index table already exists at {metadata.pairs_index_path}")
-        except Exception:
+        except Exception as e:
+            if not _is_missing_table(e):
+                raise  # creating it now would wipe an existing table
             logger.info(f"Pairs Index table does not exist, will create new one")
 
             empty_index_pairs = self.spark.createDataFrame([], schema=EventPair.get_schema())
@@ -193,7 +211,9 @@ class S3Manager(StorageManager):
         try:
             self.spark.read.format("delta").load(metadata.count_table_path)
             logger.info(f"Count table already exists at {metadata.count_table_path}")
-        except Exception:
+        except Exception as e:
+            if not _is_missing_table(e):
+                raise  # creating it now would wipe an existing table
             logger.info(f"Count table does not exist, will create new one")
 
             empty_count_df = self.spark.createDataFrame([], schema=count_table_schema)
@@ -431,10 +451,13 @@ class S3Manager(StorageManager):
             DataFrame containing Event objects
         """
         try:
-            df = self.spark.read.parquet(metadata.activity_index_path) # type: ignore
+            # Not as plain parquet: that would also read files that Delta has replaced or rolled back
+            df = self.spark.read.format("delta").load(metadata.activity_index_path) # type: ignore
             logger.info(f"Read {df.count()} records from the Activity index table")
             return df
         except Exception as e:
+            if not _is_missing_table(e):
+                raise
             logger.info(f"Error reading Activity Index: {e}")
             return self.spark.createDataFrame([], schema=Event.get_schema()) # type: ignore
 
@@ -451,6 +474,8 @@ class S3Manager(StorageManager):
             df = self.spark.read.format("delta").load(metadata.pairs_index_path)
             return df
         except Exception as e:
+            if not _is_missing_table(e):
+                raise
             logger.info(f"Error reading from {metadata.pairs_index_path}: {e}")
             return self.spark.createDataFrame([], schema=EventPair.get_schema())
 
@@ -465,14 +490,87 @@ class S3Manager(StorageManager):
         """
         try:
             new_pairs.write.partitionBy("source").format("delta").mode("append").save(metadata.pairs_index_path)
-            
-            # Update metadata
-            metadata.pair_count = new_pairs.count()
             logger.info(f"Wrote new pairs to {metadata.pairs_index_path}")
         except Exception as e:
             logger.error(f"Error writing IndexTable: {e}")
             raise
     
+    ###########################################
+    ######## All-or-nothing index steps #######
+    ###########################################
+
+    # Each step keeps a small JSON journal next to the log's tables:
+    #   {"batch_id": ..., "done": false, "tables": {"pairs_index": 12, ...}}
+    # with the Delta version of each table before the step. While "done" is false, restoring
+    # these versions undoes whatever part of the step was written.
+
+    def _journal_key(self, metadata: MetaData, step: str) -> str:
+        return f"{metadata.log_name}/indexing_journal/{step}.json"
+
+    def _read_journal(self, metadata: MetaData, step: str) -> Dict[str, Any] | None:
+        try:
+            response = self.s3_client.get_object(
+                Bucket=metadata.storage_namespace, Key=self._journal_key(metadata, step)
+            )
+            return json.loads(response["Body"].read())
+        except ClientError as e:
+            if e.response["Error"]["Code"] in ("NoSuchKey", "NoSuchBucket", "404"):
+                return None
+            raise
+
+    def _write_journal(self, metadata: MetaData, step: str, batch_id: Any, done: bool, tables: Dict[str, int | None]) -> None:
+        self.s3_client.put_object(
+            Bucket=metadata.storage_namespace,
+            Key=self._journal_key(metadata, step),
+            Body=json.dumps({"batch_id": batch_id, "done": done, "tables": tables}).encode(),
+        )
+
+    def _table_version(self, metadata: MetaData, table: str) -> int | None:
+        """Current Delta version of a table, None if it does not exist yet."""
+        path = getattr(metadata, self._ADMIN_TABLES[table][0])
+        if not DeltaTable.isDeltaTable(self.spark, path):
+            return None
+        return DeltaTable.forPath(self.spark, path).history(1).select("version").first()[0]
+
+    def _restore_tables(self, metadata: MetaData, versions: Dict[str, int | None]) -> None:
+        for table, version in versions.items():
+            current = self._table_version(metadata, table)
+            if current == version:
+                continue
+            delta_table = DeltaTable.forPath(self.spark, getattr(metadata, self._ADMIN_TABLES[table][0]))
+            if version is None:
+                delta_table.delete()  # created by the unfinished step
+            else:
+                delta_table.restoreToVersion(version)
+            logger.warning(f"Rolled back {table} of log '{metadata.log_name}' after an unfinished indexing step.")
+        # Spark may still have the contents from before the rollback cached
+        SparkManager.cleanup()
+
+    def begin_indexing_step(self, metadata: MetaData, step: str, batch_id: Any, tables: list[str]) -> bool:
+        journal = self._read_journal(metadata, step)
+        if journal and journal["done"] and journal["batch_id"] == batch_id:
+            return False
+        if journal and not journal["done"]:
+            self._restore_tables(metadata, journal["tables"])
+        versions = {table: self._table_version(metadata, table) for table in tables}
+        self._write_journal(metadata, step, batch_id, done=False, tables=versions)
+        return True
+
+    def end_indexing_step(self, metadata: MetaData, step: str, batch_id: Any) -> None:
+        self._write_journal(metadata, step, batch_id, done=True, tables={})
+
+    def rollback_indexing_step(self, metadata: MetaData, step: str) -> None:
+        journal = self._read_journal(metadata, step)
+        if journal and not journal["done"]:
+            self._restore_tables(metadata, journal["tables"])
+            self._write_journal(metadata, step, batch_id=None, done=True, tables={})
+
+    def get_indexing_step_state(self, metadata: MetaData, step: str) -> str | None:
+        journal = self._read_journal(metadata, step)
+        if journal is None:
+            return None
+        return "done" if journal["done"] else "unfinished"
+
     ###########################################
     ########## MetaData Table Methods #########
     ###########################################
@@ -513,8 +611,9 @@ class S3Manager(StorageManager):
                 metadata.storage_type = "s3"
                 logger.info(f"Loaded existing metadata for {log_name}")
         except Exception as e:
-            # If table doesn't exist or can't be read, use defaults
-            logger.info(f"Metadata does not exist or failed to load for {log_name}. Initialized defaults.")
+            if not _is_missing_table(e):
+                raise
+            logger.info(f"Metadata does not exist for {log_name}. Initialized defaults.")
         return metadata
     
     def write_metadata_table(self, metadata: MetaData) -> None:
@@ -559,30 +658,10 @@ class S3Manager(StorageManager):
                 "existing.trace_id = new.trace_id "
                 "AND existing.activity = new.activity "
                 "AND existing.position = new.position"
-            ).whenMatchedUpdateAll() \
-             .whenNotMatchedInsertAll() \
+            ).whenNotMatchedInsertAll() \
              .execute()
 
             logger.info(f"S3 Manager wrote to sequence table")
-
-            # Update metadata object
-            ts_agg = events_df.agg(
-                F.min("start_timestamp").alias("min_ts"),
-                F.max("start_timestamp").alias("max_ts"),
-                F.count("*").alias("event_count"),
-                F.sum((F.col("position") == 0).cast("int")).alias("trace_count"),
-            ).collect()[0]
-            if ts_agg.min_ts is not None:
-                metadata.first_timestamp = (
-                    min(metadata.first_timestamp, ts_agg.min_ts)
-                    if getattr(metadata, "first_timestamp", None) else ts_agg.min_ts
-                )
-                metadata.last_timestamp = (
-                    max(metadata.last_timestamp, ts_agg.max_ts)
-                    if getattr(metadata, "last_timestamp", None) else ts_agg.max_ts
-                )
-            metadata.event_count = getattr(metadata, "event_count", 0) + ts_agg.event_count
-            metadata.trace_count = getattr(metadata, "trace_count", 0) + ts_agg.trace_count
         except Exception as e:
             logger.info(f"Error writing on {metadata.sequence_table_path}: {e}")
             raise
@@ -604,6 +683,8 @@ class S3Manager(StorageManager):
                 df = df.select("*").where(col("start_timestamp") > lit(metadata.last_mined_timestamp))
             return df
         except Exception as e:
+            if not _is_missing_table(e):
+                raise
             logger.info(f"Error reading from {metadata.sequence_table_path}: {e}")
             return self.spark.createDataFrame([], schema=Event.get_schema())
 
@@ -620,6 +701,8 @@ class S3Manager(StorageManager):
             df = self.spark.read.format("delta").load(metadata.trace_metadata_table_path)
             return df
         except Exception as e:
+            if not _is_missing_table(e):
+                raise
             logger.info(f"Error reading from {metadata.trace_metadata_table_path}: {e}")
             return self.spark.createDataFrame([], schema=Trace_metadata_table_schema)
     
@@ -640,21 +723,25 @@ class S3Manager(StorageManager):
     ###########################################
     ######### Activity index Methods ##########
     ###########################################
-    def write_activity_index(self, events_df: DataFrame, metadata: MetaData) -> None:
+    def write_activity_index(self, events_df: DataFrame, metadata: MetaData, batch_id: int | None = None) -> None:
         """
         Write processed events to S3 Activity index in Delta format.
         
         Args:
             events_df: DataFrame containing processed events
             metadata: MetaData object containing the metadata
+            batch_id: Streaming batch the events belong to; a batch that was already written is skipped
         """        
         try:
-            events_df.write \
+            writer = events_df.write \
                 .format("delta") \
                 .partitionBy("activity") \
                 .mode("append") \
-                .option("mergeSchema", "true") \
-                .save(metadata.activity_index_path)
+                .option("mergeSchema", "true")
+            if batch_id is not None:
+                # Delta ignores a write whose version is not newer than the last one of the same application
+                writer = writer.option("txnAppId", "siesta_activity_index").option("txnVersion", batch_id)
+            writer.save(metadata.activity_index_path)
             
         except Exception as e:
             logger.info(f"Error writing on {metadata.activity_index_path}: {e}")
@@ -679,7 +766,8 @@ class S3Manager(StorageManager):
                 "existing.trace_id = new.trace_id "
                 "AND existing.source = new.source "
                 "AND existing.target = new.target"
-            ).whenMatchedUpdateAll() \
+            ).withSchemaEvolution() \
+             .whenMatchedUpdateAll() \
              .whenNotMatchedInsertAll() \
              .execute()
             logger.info(f"Wrote last checked data to {metadata.last_checked_table_path}")
@@ -700,8 +788,12 @@ class S3Manager(StorageManager):
         """
         try:
             df = self.spark.read.format("delta").load(metadata.last_checked_table_path)
+            if "last_checked_position" not in df.columns:  # table from before this column existed
+                df = df.withColumn("last_checked_position", lit(None).cast("int"))
             return df
         except Exception as e:
+            if not _is_missing_table(e):
+                raise
             logger.info(f"Error reading LastCheckedTable: {e}")
             return self.spark.createDataFrame([], schema=Last_Checked_table_schema) # type: ignore
         
@@ -714,6 +806,8 @@ class S3Manager(StorageManager):
             df = self.spark.read.format("delta").load(metadata.count_table_path)
             return df
         except Exception as e:
+            if not _is_missing_table(e):
+                raise
             logger.info(f"Error reading Count table: {e}")
             return self.spark.createDataFrame([], schema=count_table_schema)
 

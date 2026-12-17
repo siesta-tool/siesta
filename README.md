@@ -122,6 +122,9 @@ curl -X POST http://localhost:8000/indexing/run \
 To add events later, post a file that contains only the new ones, with the same `log_name`.
 Posting the same events again stores them twice; to start over, add `"clear_existing": true`.
 
+A file is indexed completely or not at all. If indexing fails or Siesta is stopped halfway, post the
+same file again: what was already stored of it is removed first.
+
 <details>
 <summary><b>Index a Kafka stream instead of a file</b></summary>
 
@@ -148,7 +151,7 @@ echo '{"order_id": "o1", "event": "placed", "time": "2025-01-01T09:00:00"}
 
 Events can be queried after about half a minute. The first run also indexes the events already in
 the topic (`"kafka_starting_offsets": "latest"` skips them); later runs resume where the last one
-stopped. Containers reach the broker at `kafka:9093`, programs on the host at `localhost:9092`.
+stopped, also after a crash. Containers reach the broker at `kafka:9093`, programs on the host at `localhost:9092`.
 
 </details>
 
@@ -355,7 +358,8 @@ python tests/install_dependencies.py
 python -m pytest tests
 ```
 
-A full run takes a few minutes. Without MinIO, the tests that need storage are skipped. The Kafka
+A full run takes about 20 minutes, most of it for the crash-recovery tests; `-m "not slow"` skips
+those. Without MinIO, the tests that need storage are skipped. The Kafka
 streaming tests are skipped unless a broker runs on `localhost:9092`; to include them, start it
 first with `docker compose up -d --build kafka`.
 
