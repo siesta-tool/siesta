@@ -16,6 +16,10 @@ services:
       context: .
       dockerfile: siesta/dockerbase/API/API.dockerfile
     init: true
+    # Docker creates a missing ./output as root, but the API runs as UID 1001 and writes its
+    # result files there. Starts as root to make the directory writable, then runs as UID 1001.
+    user: root
+    entrypoint: ['sh', '-c', 'chmod a+rwx /workspace/output && exec gosu 1001 /usr/local/bin/siesta-api-entrypoint.sh']
     working_dir: /workspace
     environment:
       - SIESTA_PROJECT_ROOT=/workspace
@@ -32,8 +36,6 @@ services:
       - spark-ivy-cache:/tmp/.ivy2
       - ./output:/workspace/output
     depends_on:
-      output-permissions:
-        condition: service_completed_successfully
       spark-master:
         condition: service_started
       spark-worker:
@@ -47,16 +49,6 @@ services:
     ports:
       - '8000:8000'
       - '4040:4040'
-
-  # One-shot: Docker creates a missing ./output as root, but the API runs as UID 1001 and
-  # writes its result files there. Makes the directory writable, then exits.
-  output-permissions:
-    image: balaktsis/siesta-api:latest
-    user: root
-    entrypoint: ['chmod', 'a+rwx', '/workspace/output']
-    network_mode: none
-    volumes:
-      - ./output:/workspace/output
 
   spark-master:
     container_name: spark-master

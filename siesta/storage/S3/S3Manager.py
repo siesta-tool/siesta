@@ -15,6 +15,7 @@ from siesta.model.StorageModel import MetaData, hash_str
 from siesta.model.DataModel import Event, EventConfig, Last_Checked_table_schema, EventPair, count_table_schema, Trace_metadata_table_schema
 from siesta.core.config import get_system_config
 import siesta.core.sparkManager as SparkManager
+from siesta.core.taskManager import uncancellable
 from delta.tables import DeltaTable
 from py4j.protocol import Py4JJavaError
 from pyspark.errors import AnalysisException
@@ -109,38 +110,17 @@ class S3Manager(StorageManager):
 
         """
 
-        # Ensure bucket exists
-        try:
-            self.s3_client.head_bucket(Bucket=preprocess_config.get("storage_namespace", "siesta"))
-            logger.info(f"Using existing bucket '{preprocess_config.get('storage_namespace', 'siesta')}'")
-
-            # If clear_existing is True, delete all objects of the specified log
-            if preprocess_config.get("clear_existing", False):
-                self.delete_log(MetaData(
-                    storage_namespace=preprocess_config.get("storage_namespace", "siesta"),
-                    log_name=preprocess_config.get("log_name", "default_log"),
-                    storage_type="s3",
-                ))
-        except ClientError as e:
-            error_code = e.response['Error']['Code']
-            if error_code == '404':
-                # Bucket doesn't exist, create it
-                try:
-                    self.s3_client.create_bucket(Bucket=preprocess_config.get("storage_namespace", "siesta"))
-                    logger.info(f"Created bucket '{preprocess_config.get('storage_namespace', 'siesta')}'")
-                except ClientError as create_error:
-                    logger.error(f"Error creating bucket: {create_error}")
-                    raise
-            else:
-                logger.error(f"Error checking bucket: {e}")
-                raise
-        
-
         metadata = MetaData(
             storage_namespace=preprocess_config.get("storage_namespace", "siesta"),
             log_name=preprocess_config.get("log_name", "default_log"),
             storage_type="s3"
         )
+
+        self.ensure_namespace(metadata.storage_namespace)
+
+        # If clear_existing is True, delete all objects of the specified log
+        if preprocess_config.get("clear_existing", False) and not self.delete_log(metadata):
+            raise RuntimeError(f"Could not delete the existing log '{metadata.log_name}'.")
 
         # Check if sequence table already exists before creating
         try:
@@ -225,6 +205,22 @@ class S3Manager(StorageManager):
                 .save(metadata.count_table_path)
 
         logger.info(f"Database structure initialized at {metadata.count_table_path}")
+
+    def ensure_namespace(self, storage_namespace: str) -> None:
+        try:
+            self.s3_client.head_bucket(Bucket=storage_namespace)
+            logger.info(f"Using existing bucket '{storage_namespace}'")
+        except ClientError as e:
+            if e.response['Error']['Code'] != '404':
+                logger.error(f"Error checking bucket: {e}")
+                raise
+            # Bucket doesn't exist, create it
+            try:
+                self.s3_client.create_bucket(Bucket=storage_namespace)
+                logger.info(f"Created bucket '{storage_namespace}'")
+            except ClientError as create_error:
+                logger.error(f"Error creating bucket: {create_error}")
+                raise
 
     def _create_s3_client(self):
         """Create and configure boto3 S3 client.
@@ -418,7 +414,7 @@ class S3Manager(StorageManager):
         
         key = destination_path
         if "/" in key:
-            key = key[1:]
+            key = key.split("/")[-1]
         key = f"{preprocess_config.get('log_name', 'default_log')}/batches/{key}"
 
         logger.info(f"Uploading in-memory file to bucket '{preprocess_config.get('storage_namespace', 'siesta')}' with key '{key}'...")
@@ -432,6 +428,38 @@ class S3Manager(StorageManager):
             logger.info(f"Upload failed: {e}")
             raise
     
+    # The files of a log are kept under batches/. One that still has to be indexed also has an
+    # empty object of the same name under pending_batches/.
+
+    def _pending_key(self, metadata: MetaData, batch: str) -> str:
+        return f"{metadata.log_name}/pending_batches/{batch}"
+
+    def add_pending_batch(self, metadata: MetaData, batch: str) -> None:
+        self.s3_client.put_object(Bucket=metadata.storage_namespace, Key=self._pending_key(metadata, batch), Body=b"")
+
+    def list_pending_batches(self, metadata: MetaData) -> list[Dict[str, Any]]:
+        prefix = self._pending_key(metadata, "")
+        pages = self.s3_client.get_paginator("list_objects_v2").paginate(Bucket=metadata.storage_namespace, Prefix=prefix)
+        try:
+            objects = [obj for page in pages for obj in page.get("Contents", [])]
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "NoSuchBucket":
+                return []
+            raise
+        return [
+            {
+                "batch": (batch := obj["Key"].removeprefix(prefix)),
+                "path": f"s3a://{metadata.storage_namespace}/{metadata.log_name}/batches/{batch}",
+                "uploaded_at": obj["LastModified"].isoformat(),
+            }
+            for obj in sorted(objects, key=lambda obj: obj["Key"])
+        ]
+
+    def remove_pending_batch(self, metadata: MetaData, batch: str, delete_file: bool = False) -> None:
+        self.s3_client.delete_object(Bucket=metadata.storage_namespace, Key=self._pending_key(metadata, batch))
+        if delete_file:
+            self.s3_client.delete_object(Bucket=metadata.storage_namespace, Key=f"{metadata.log_name}/batches/{batch}")
+
     def close_spark(self) -> None:
         """Close the Spark connection using sparkManager."""
         SparkManager.shutdown()
@@ -537,14 +565,15 @@ class S3Manager(StorageManager):
             current = self._table_version(metadata, table)
             if current == version:
                 continue
-            delta_table = DeltaTable.forPath(self.spark, getattr(metadata, self._ADMIN_TABLES[table][0]))
+            delta_table_path = getattr(metadata, self._ADMIN_TABLES[table][0])
+            delta_table = DeltaTable.forPath(self.spark, delta_table_path)
             if version is None:
                 delta_table.delete()  # created by the unfinished step
             else:
                 delta_table.restoreToVersion(version)
             logger.warning(f"Rolled back {table} of log '{metadata.log_name}' after an unfinished indexing step.")
-        # Spark may still have the contents from before the rollback cached
-        SparkManager.cleanup()
+            # Spark may still have the contents from before the rollback cached
+            self.spark.catalog.refreshByPath(delta_table_path)
 
     def begin_indexing_step(self, metadata: MetaData, step: str, batch_id: Any, tables: list[str]) -> bool:
         journal = self._read_journal(metadata, step)
@@ -565,9 +594,9 @@ class S3Manager(StorageManager):
             self._restore_tables(metadata, journal["tables"])
             self._write_journal(metadata, step, batch_id=None, done=True, tables={})
 
-    def get_indexing_step_state(self, metadata: MetaData, step: str) -> str | None:
+    def get_indexing_step_state(self, metadata: MetaData, step: str, batch_id: Any = None) -> str | None:
         journal = self._read_journal(metadata, step)
-        if journal is None:
+        if journal is None or batch_id not in (None, journal["batch_id"]):
             return None
         return "done" if journal["done"] else "unfinished"
 
@@ -874,18 +903,18 @@ class S3Manager(StorageManager):
 
     def log_exists(self, task_config: Dict[str, Any]) -> bool:
         """
-        Check whether the log prefix exists in S3 by listing objects under it.
+        Check whether the log has been indexed, by listing objects of its sequence table.
 
         Args:
             task_config: Configuration dictionary containing 'log_name' and
                          'storage_namespace'.
 
         Returns:
-            True if at least one object is found under the log prefix, False otherwise.
+            True if at least one object is found, False otherwise.
         """
         namespace = task_config.get("storage_namespace", "siesta")
         log_name = task_config.get("log_name", "default_log")
-        prefix = f"{log_name}/"
+        prefix = f"{log_name}/sequence_table/"
         try:
             response = self.s3_client.list_objects_v2(
                 Bucket=namespace,
@@ -924,6 +953,13 @@ class S3Manager(StorageManager):
         namespace = metadata.storage_namespace
         prefix = f"{metadata.log_name}/"
         deleted = self._delete_prefix(namespace, prefix)
+        # Spark did not see the deletion, and must not answer from what it remembers of the tables
+        SparkManager.clear_delta_cache()
+        for path_attr, _ in self._ADMIN_TABLES.values():
+            try:
+                self.spark.catalog.refreshByPath(getattr(metadata, path_attr))
+            except Exception as e:
+                logger.warning(f"Could not refresh {path_attr} of deleted log '{metadata.log_name}': {e}")
         if deleted:
             logger.info(f"Deleted log '{metadata.log_name}' from bucket '{namespace}'.")
         return deleted
@@ -967,6 +1003,12 @@ class S3Manager(StorageManager):
     ###########################################
     ##### Declarative Mining Constraints ######
     ###########################################
+    @staticmethod
+    def _overwrite_parquet(df: DataFrame, path: str) -> None:
+        # Spark deletes the old files first, so a write that is cancelled would lose them
+        with uncancellable():
+            df.write.parquet(path=path, mode="overwrite")
+
     def read_positional_constraints(self, metadata: MetaData, filter_out_df: DataFrame | None = None) -> DataFrame:
         try:
             c = self.spark.read.parquet(metadata.positional_constraints_path)
@@ -991,7 +1033,7 @@ class S3Manager(StorageManager):
     def write_positional_constraints(self, metadata: MetaData, df: DataFrame) -> None:
         try:
             df = self._complete_schema(df, ConstraintEntry.get_schema())
-            df.write.parquet(path=metadata.positional_constraints_path, mode="overwrite")
+            self._overwrite_parquet(df, metadata.positional_constraints_path)
             logger.info(f"Wrote positional constraints to {metadata.positional_constraints_path}.")
         except Exception as e:
             logger.error(f"Error writing positional constraints to {metadata.positional_constraints_path}: {e}")
@@ -1009,7 +1051,7 @@ class S3Manager(StorageManager):
     def write_existential_constraints(self, metadata: MetaData, df: DataFrame) -> None:
         try:
             df = self._complete_schema(df, ConstraintEntry.get_schema())
-            df.write.parquet(path=metadata.existential_constraints_path, mode="overwrite")
+            self._overwrite_parquet(df, metadata.existential_constraints_path)
             logger.info(f"Wrote existential constraints to {metadata.existential_constraints_path}.")
         except Exception as e:
             logger.error(f"Error writing existential constraints to {metadata.existential_constraints_path}: {e}")
@@ -1027,7 +1069,7 @@ class S3Manager(StorageManager):
     def write_ordered_constraints(self, metadata: MetaData, df: DataFrame) -> None:
         try:
             df = self._complete_schema(df, ConstraintEntry.get_schema())
-            df.write.parquet(path=metadata.ordered_constraints_path, mode="overwrite")
+            self._overwrite_parquet(df, metadata.ordered_constraints_path)
             logger.info(f"Wrote ordered constraints to {metadata.ordered_constraints_path}.")
         except Exception as e:
             logger.error(f"Error writing ordered constraints to {metadata.ordered_constraints_path}: {e}")
@@ -1045,7 +1087,7 @@ class S3Manager(StorageManager):
     def write_unordered_constraints(self, metadata: MetaData, df: DataFrame) -> None:
         try:
             df = self._complete_schema(df, ConstraintEntry.get_schema())
-            df.write.parquet(path=metadata.unordered_constraints_path, mode="overwrite")
+            self._overwrite_parquet(df, metadata.unordered_constraints_path)
             logger.info(f"Wrote unordered constraints to {metadata.unordered_constraints_path}.")
         except Exception as e:
             logger.error(f"Error writing unordered constraints to {metadata.unordered_constraints_path}: {e}")
@@ -1063,7 +1105,7 @@ class S3Manager(StorageManager):
     def write_negation_constraints(self, metadata: MetaData, df: DataFrame) -> None:
         try:
             df = self._complete_schema(df, ConstraintEntry.get_schema())
-            df.write.parquet(path=metadata.negation_constraints_path, mode="overwrite")
+            self._overwrite_parquet(df, metadata.negation_constraints_path)
             logger.info(f"Wrote negation constraints to {metadata.negation_constraints_path}.")
         except Exception as e:
             logger.error(f"Error writing negation constraints to {metadata.negation_constraints_path}: {e}")

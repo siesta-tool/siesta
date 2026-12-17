@@ -9,16 +9,29 @@ import streamlit as st
 LONG_REQUEST_TIMEOUT = 60 * 60 * 24  # 24h
 
 
-def api_post(endpoint: str, base_url: str, payload: dict | None = None, files: dict | None = None) -> Any:
-    url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
-    try:
-        if files:
-            response = requests.post(url, data=payload or {}, files=files, timeout=LONG_REQUEST_TIMEOUT)
-        else:
-            response = requests.post(url, json=payload or {}, timeout=LONG_REQUEST_TIMEOUT)
-    except Exception as error:
-        return {"error": str(error)}
+# The API sends the pid of a request's task in this header, long before the result.
+PID_HEADER = "X-Siesta-PID"
 
+
+def _request(method: str, endpoint: str, base_url: str, **kwargs) -> requests.Response:
+    """Send a request and wait for its result. If the connection is lost in between, the error
+    names the task, which keeps running and whose result can still be retrieved."""
+    url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
+    response = requests.request(method, url, timeout=LONG_REQUEST_TIMEOUT, stream=True, **kwargs)
+    try:
+        response.content  # reads the body
+    except requests.RequestException as error:
+        pid = response.headers.get(PID_HEADER)
+        if pid is None:
+            raise
+        raise ConnectionError(
+            f"Lost the connection while waiting for task {pid}. It keeps running unless Siesta was stopped; "
+            f"get its result from {base_url.rstrip('/')}/tasks/retrieve?pid={pid}"
+        ) from error
+    return response
+
+
+def _parse(response: requests.Response) -> Any:
     try:
         return response.json()
     except ValueError:
@@ -26,6 +39,14 @@ def api_post(endpoint: str, base_url: str, payload: dict | None = None, files: d
             "status_code": response.status_code,
             "text": response.text,
         }
+
+
+def api_post(endpoint: str, base_url: str, payload: dict | None = None, files: dict | None = None) -> Any:
+    body = {"data": payload or {}, "files": files} if files else {"json": payload or {}}
+    try:
+        return _parse(_request("POST", endpoint, base_url, **body))
+    except Exception as error:
+        return {"error": str(error)}
 
 
 def api_post_binary(endpoint: str, base_url: str, payload: dict | None = None) -> bytes | None:
@@ -34,10 +55,13 @@ def api_post_binary(endpoint: str, base_url: str, payload: dict | None = None) -
     Use for binary downloads (e.g. PNG images): api_post's fallback decodes the
     response as text on a non-JSON body, which corrupts binary content.
     """
-    url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
     try:
-        response = requests.post(url, json=payload or {}, timeout=LONG_REQUEST_TIMEOUT)
+        response = _request("POST", endpoint, base_url, json=payload or {})
         response.raise_for_status()
+        # The status was sent before the task had finished, so ask the task how it ended
+        task = api_get("tasks/inspect", base_url, params={"pid": response.headers.get(PID_HEADER, "")})
+        if task.get("state") != "completed":
+            raise RuntimeError(task.get("error") or task.get("message") or f"task {task.get('state')}")
         return response.content
     except Exception as error:
         st.error(f"Request failed: {error}")
@@ -45,35 +69,17 @@ def api_post_binary(endpoint: str, base_url: str, payload: dict | None = None) -
 
 
 def api_get(endpoint: str, base_url: str, params: dict | None = None) -> Any:
-    url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
     try:
-        response = requests.get(url, params=params or {}, timeout=LONG_REQUEST_TIMEOUT)
+        return _parse(_request("GET", endpoint, base_url, params=params or {}))
     except Exception as error:
         return {"error": str(error)}
-
-    try:
-        return response.json()
-    except ValueError:
-        return {
-            "status_code": response.status_code,
-            "text": response.text,
-        }
 
 
 def api_delete(endpoint: str, base_url: str, params: dict | None = None) -> Any:
-    url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
     try:
-        response = requests.delete(url, params=params or {}, timeout=LONG_REQUEST_TIMEOUT)
+        return _parse(_request("DELETE", endpoint, base_url, params=params or {}))
     except Exception as error:
         return {"error": str(error)}
-
-    try:
-        return response.json()
-    except ValueError:
-        return {
-            "status_code": response.status_code,
-            "text": response.text,
-        }
 
 
 def fetch_namespace_catalog(base_url: str) -> dict[str, list[str]]:

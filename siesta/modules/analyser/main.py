@@ -14,6 +14,7 @@ from pyspark.sql import SparkSession, functions as F
 from siesta.core.config import get_system_config
 from siesta.core.interfaces import SiestaModule, StorageManager
 from siesta.core.storageFactory import get_storage_manager
+from siesta.core.taskManager import log_lock
 from siesta.model.StorageModel import MetaData
 
 from siesta.modules.analyser.directly_follows import compute_directly_follows
@@ -189,6 +190,15 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def _media_type(analyser_config: BaseModel) -> str:
+    """Content type of the response that a request with this configuration gets."""
+    if getattr(analyser_config, "return_csv", False):
+        return "text/csv"
+    output_format = getattr(analyser_config, "output_format", "json")
+    return {"csv": "text/csv", "html": "text/html", "png": "image/png",
+            "model": "application/octet-stream"}.get(output_format, "application/json")
+
+
 def _parse_min_timestamp(iso_str: str | None) -> int | None:
     """Parse an ISO 8601 datetime string to epoch milliseconds, or return None."""
     if iso_str is None:
@@ -229,19 +239,20 @@ class Analyser(SiestaModule):
         logger.info("Analyser startup complete.")
 
     def register_routes(self) -> SiestaModule.ApiRoutes | None:
+        files = {"media_type": _media_type}  # methods that can return a file instead of JSON
         return {
-            "directly_follows":      ("POST", self.api_directly_follows),
+            "directly_follows":      ("POST", self.api_directly_follows, files),
             "loop_detection":        ("POST", self.api_loop_detection),
-            "durations":             ("POST", self.api_durations),
-            "attribute_deviations":  ("POST", self.api_attribute_deviations),
+            "durations":             ("POST", self.api_durations, files),
+            "attribute_deviations":  ("POST", self.api_attribute_deviations, files),
             "ngrams":                ("POST", self.api_ngrams),
             "rare_rules":            ("POST", self.api_rare_rules),
             "targeted_rules":        ("POST", self.api_targeted_rules),
-            "dfg_model":             ("POST", self.api_dfg_model),
-            "bpmn":                  ("POST", self.api_bpmn),
-            "petri_net":             ("POST", self.api_petri_net),
-            "bottlenecks":           ("POST", self.api_bottlenecks),
-            "temporal_deviations":   ("POST", self.api_temporal_deviations),
+            "dfg_model":             ("POST", self.api_dfg_model, files),
+            "bpmn":                  ("POST", self.api_bpmn, files),
+            "petri_net":             ("POST", self.api_petri_net, files),
+            "bottlenecks":           ("POST", self.api_bottlenecks, files),
+            "temporal_deviations":   ("POST", self.api_temporal_deviations, files),
         }
 
     # ------------------------------------------------------------------
@@ -914,6 +925,11 @@ class Analyser(SiestaModule):
         )
         self.metadata = self.storage.read_metadata_table(self.metadata)
 
+    def _discover_ordered(self, events_df):
+        # It also updates the log's stored constraints, which mining does too
+        with log_lock(self.metadata.storage_namespace, self.metadata.log_name):
+            return discover_ordered(events_df, self.metadata)
+
     # ------------------------------------------------------------------
     # Method implementations - core analysis
     # ------------------------------------------------------------------
@@ -1081,7 +1097,7 @@ class Analyser(SiestaModule):
                 f"for support >= {rare_support_threshold}."
             )
 
-            ordered_constraints = discover_ordered(events_df, self.metadata).select(
+            ordered_constraints = self._discover_ordered(events_df).select(
                 "template", "source", "target", "trace_id"
             ).cache()
 
@@ -1262,7 +1278,7 @@ class Analyser(SiestaModule):
             self.analyser_config.get("separating_groups", []),
         )
 
-        ordered_constraints_df = discover_ordered(events_df, self.metadata)
+        ordered_constraints_df = self._discover_ordered(events_df)
         result_list = discover_rare_rules(
             ordered_constraints_df=ordered_constraints_df,
             trace_labels=trace_labels,
@@ -1300,7 +1316,7 @@ class Analyser(SiestaModule):
         )
         params = self.analyser_config.get("method_params", {})
 
-        ordered_constraints_df = discover_ordered(events_df, self.metadata)
+        ordered_constraints_df = self._discover_ordered(events_df)
         result_list = discover_targeted_rules(
             ordered_constraints_df=ordered_constraints_df,
             trace_labels=trace_labels,

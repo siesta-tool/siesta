@@ -10,6 +10,8 @@ from pyspark.sql.types import StringType, IntegerType, MapType, StructType, Stru
 from pyspark.sql.functions import monotonically_increasing_id, lit
 from datetime import datetime, timezone
 import os
+import re
+import time
 from pyspark.sql.window import Window
 from pyspark.sql.functions import row_number, col
 import logging
@@ -17,6 +19,9 @@ import logging
 logger = logging.getLogger(__name__)
 
 from siesta.model.StorageModel import MetaData
+
+# File types that a batch can have
+LOG_FORMATS = ("csv", "xes", "json")
 
 # Name of the all-or-nothing step that stores a streaming batch (StorageManager.begin_indexing_step)
 SEQUENCE_STEP = "stream_sequence"
@@ -144,7 +149,7 @@ def process_event_log(preprocess_config: dict, metadata: MetaData) -> DataFrame:
     log_path = preprocess_config.get("log_path")
     if not log_path:
         raise ValueError("Log path not specified in configuration")
-    filename = f"{int(datetime.now().timestamp())}_" + os.path.basename(log_path)
+    filename = batch_name(log_path)
     spark = get_spark_session()
     if spark is None:
         raise RuntimeError("Spark session is not initialized.")
@@ -168,6 +173,8 @@ def process_event_log(preprocess_config: dict, metadata: MetaData) -> DataFrame:
         events_df = parse_xml(log_path, spark, preprocess_config)
     elif log_format == 'csv':
         events_df = parse_csv(log_path, spark, preprocess_config)
+    elif log_format == 'json':
+        events_df = parse_json(log_path, spark, preprocess_config)
     else:
         raise ValueError(f"Unsupported log format: {log_format}")
     
@@ -441,6 +448,7 @@ def parse_csv(storage_path: str, spark: SparkSession, system_config: dict) -> Da
 def parse_json(storage_path: str, spark: SparkSession, system_config: dict) -> DataFrame:
     """
     Parse_json: Parses JSON log file using Spark JSON reader and creates an DataFrame of Event objects.
+    The file is either one array of events, or has one event per line (JSON Lines).
     
     Args:
         storage_path: Path to the log file in storage
@@ -452,12 +460,29 @@ def parse_json(storage_path: str, spark: SparkSession, system_config: dict) -> D
     """
     config = EventConfig.from_preprocess_config(system_config, "json")
     
-    # Read JSON into DataFrame
+    # Read JSON into DataFrame. In multiline mode, Spark would read only the first event of a
+    # JSON Lines file; outside of it, only an array that is on a single line.
+    is_array = _first_character(storage_path, spark) == "["
     df = spark.read.format("json") \
-        .option("multiline", "true") \
-        .load(storage_path) 
+        .option("multiline", is_array) \
+        .option("mode", "FAILFAST") \
+        .load(storage_path)
     
     return _parse_rows(config, df)
+
+def _first_character(storage_path: str, spark: SparkSession) -> str:
+    """First character of a file that is not whitespace (or a byte order mark), "" if there is none."""
+    jvm = spark.sparkContext._jvm
+    path = jvm.org.apache.hadoop.fs.Path(storage_path)
+    stream = path.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration()).open(path)
+    try:
+        while (byte := stream.read()) != -1:
+            if byte not in b" \t\r\n\xef\xbb\xbf":
+                return chr(byte)
+        return ""
+    finally:
+        stream.close()
+
 
 def _present_source_keys(config: EventConfig, field_name: str, df: DataFrame) -> list[str]:
     """Source keys of a field that actually exist in the DataFrame, in declared order.
@@ -596,6 +621,12 @@ def _parse_rows(config: EventConfig, df: DataFrame) -> DataFrame:
     return final_projection_df
 
 
+def batch_name(filename: str) -> str:
+    """Unique name for a log file in storage. Names sort in the order they were created."""
+    # Spark would take characters such as [ or * in a path for a pattern
+    return f"{time.time_ns()}_" + re.sub(r"[^\w.-]", "_", os.path.basename(filename))
+
+
 def upload_log_file_object(preprocess_config: dict, file: Any, destination_path: str) -> str:
     """
     Uploads an in-memory log file (UploadFile) to storage and returns the S3 path.
@@ -603,7 +634,6 @@ def upload_log_file_object(preprocess_config: dict, file: Any, destination_path:
     storage = get_storage_manager()
     if not storage:
         raise RuntimeError("Storage manager is not initialized.")
-    destination_path = f"{int(datetime.now().timestamp())}_" + destination_path
     logger.info(f"Uploading file object to storage as {destination_path}...")
     s3_path = storage.upload_file_object(preprocess_config, file, destination_path)
     logger.info(f"File uploaded to: {s3_path}")

@@ -25,7 +25,7 @@ def _minio_reachable(host="localhost", port=9000, timeout=2):
 
 
 def pytest_configure(config):
-    config.addinivalue_line("markers", "slow: takes several minutes; skip with -m 'not slow'")
+    config.addinivalue_line("markers", "slow: takes a minute or more; skip with -m 'not slow'")
 
 
 @pytest.fixture(scope="session")

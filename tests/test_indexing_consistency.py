@@ -50,6 +50,7 @@ class TestBatching:
             assert self._pairs(batches, lookback) == self._pairs([events], lookback), batches
 
 
+@pytest.mark.slow
 def test_log_without_last_checked_position(siesta_app, tmp_path):
     """Logs indexed before last_checked_position existed can still be extended."""
     log = "test_consistency_old_table"

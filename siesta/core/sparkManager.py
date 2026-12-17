@@ -229,8 +229,9 @@ def get_spark_session() -> SparkSession:
 def cleanup():
     """Release cached data and Delta metadata without stopping the session.
     
-    Call this after completing a batch of work (e.g., preprocessing or mining)
-    to free memory while keeping the session alive for subsequent requests.
+    Frees memory while keeping the session alive for subsequent requests. This also drops
+    the data that other running tasks have cached, so after completing a batch of work
+    (e.g., preprocessing or mining), call taskManager.release_spark_memory() instead.
     """
     global spark_session
     if spark_session is None:
@@ -243,7 +244,13 @@ def cleanup():
         pass
 
 
-    # Clear Delta Lake's transaction log cache
+    clear_delta_cache()
+
+
+def clear_delta_cache():
+    """Make Delta read the state of its tables from storage again."""
+    if spark_session is None:
+        return
     try:
         spark_session._jvm.org.apache.spark.sql.delta.DeltaLog.clearCache()  # type: ignore[union-attr]
     except Exception:

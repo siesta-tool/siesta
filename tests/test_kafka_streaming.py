@@ -14,7 +14,7 @@ import pytest
 
 from siesta.core.storageFactory import get_storage_manager
 from siesta.model.StorageModel import MetaData
-from siesta.modules.index.main import Indexing
+from siesta.modules.index.main import IndexConfig, Indexing
 from siesta.modules.query.processors.detection_query import process_detection_query
 from siesta.modules.query.processors.stats_query import process_stats_query
 
@@ -77,10 +77,10 @@ def start_stream(siesta_app):
     siesta_app.config["kafka_bootstrap_servers"] = KAFKA_SERVERS
 
     def start(log_name, topic):
-        return Indexing().api_run(json.dumps({
-            "log_name": log_name, "storage_namespace": NAMESPACE, "clear_existing": True,
-            "enable_streaming": True, "kafka_topic": topic,
-        }))
+        return Indexing().api_run(IndexConfig(
+            log_name=log_name, storage_namespace=NAMESPACE, clear_existing=True,
+            enable_streaming=True, kafka_topic=topic,
+        ))
 
     yield start
     for query in get_spark_session().streams.active:

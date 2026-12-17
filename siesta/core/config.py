@@ -34,6 +34,9 @@ class SystemConfig(BaseModel):
     kafka_bootstrap_servers: str = Field("localhost:9092", description="Kafka bootstrap servers")
     raw_events_dir: str = Field("raw_events", description="Directory for raw streaming events")
     checkpoint_dir: str = Field("checkpoints", description="Directory for Spark streaming checkpoints")
+    task_dir: str = Field("output/tasks", description="Local directory for the records and results of tasks")
+    task_history: int = Field(200, description="Number of finished tasks to keep")
+    max_concurrent_tasks: int = Field(16, description="Number of API tasks that run at the same time; others are queued")
 
 
 DEFAULT_SYSTEM_CONFIG: Dict[str, Any] = SystemConfig().model_dump()

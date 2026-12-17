@@ -40,6 +40,8 @@ from pyspark.sql import DataFrame as SparkDataFrame
 from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 
+from siesta.core.taskManager import check_cancelled
+
 from pm4py.objects.dfg.obj import DFG
 from pm4py.algo.discovery.inductive import algorithm as inductive_miner
 from pm4py.objects.conversion.process_tree import converter as pt_converter
@@ -753,6 +755,7 @@ def compute_activity_durations_map(events_df: SparkDataFrame, end_time: str = No
             for _, row in dur_pd.dropna(subset=["avg_duration"]).iterrows()
         }
     except Exception:
+        check_cancelled()
         logger.exception("Failed to compute activity durations; continuing without.")
         return None
 

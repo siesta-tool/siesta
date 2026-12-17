@@ -97,9 +97,12 @@ o3,shipped,2025-01-03T09:00:00,web
 EOF
 ```
 
-The index configuration names the log and maps your columns to Siesta's fields:
+Upload the file, then index it. The index configuration names the log and maps your columns to
+Siesta's fields:
 
 ```bash
+curl -X POST http://localhost:8000/indexing/upload -F log_name=orders -F log_file=@orders.csv
+
 cat > index.json <<'EOF'
 {
   "log_name": "orders",
@@ -115,15 +118,19 @@ cat > index.json <<'EOF'
 EOF
 
 curl -X POST http://localhost:8000/indexing/run \
-  -F "index_config=<index.json" \
-  -F "log_file=@orders.csv"
+  -H "Content-Type: application/json" -d @index.json
 ```
 
-To add events later, post a file that contains only the new ones, with the same `log_name`.
-Posting the same events again stores them twice; to start over, add `"clear_existing": true`.
+To add events later, upload a file that contains only the new ones, with the same `log_name`, and
+run indexing again. A run indexes every file that was uploaded since the last one, oldest first.
+Uploading the same events again stores them twice; to start over, upload with
+`-F clear_existing=true`, which first deletes everything stored for the log.
 
-A file is indexed completely or not at all. If indexing fails or Siesta is stopped halfway, post the
-same file again: what was already stored of it is removed first.
+A JSON file is an array of events, or has one event per line.
+
+A file is indexed completely or not at all. If indexing fails or Siesta is stopped halfway, run
+indexing again: what was already stored of the file is removed first. `GET /indexing/batches` lists
+the files that are waiting, and `DELETE /indexing/delete_batch` removes one that cannot be indexed.
 
 <details>
 <summary><b>Index a Kafka stream instead of a file</b></summary>
@@ -134,10 +141,10 @@ Docker Compose includes a broker, which is not started by default:
 docker compose up -d --build kafka
 ```
 
-Start streaming by posting a configuration without a file. Events are JSON objects, one per message:
+Start streaming by setting `enable_streaming`. Events are JSON objects, one per message:
 
 ```bash
-curl -X POST http://localhost:8000/indexing/run -F 'index_config={
+curl -X POST http://localhost:8000/indexing/run -H "Content-Type: application/json" -d '{
   "log_name": "orders_stream",
   "enable_streaming": true,
   "kafka_topic": "orders",
@@ -215,6 +222,30 @@ curl -X POST http://localhost:8000/analyser/bpmn \
   -d '{"log_name": "orders", "output_format": "png"}' -o orders.png
 ```
 
+### 5. Follow and cancel requests
+
+Almost every request runs as a task. Its pid is in the `X-Siesta-PID` header, which arrives at once;
+the result follows on the same connection. The task does not need that connection: if it breaks,
+the work continues and the result can be retrieved later.
+
+```bash
+# -i shows the header. Press Ctrl+C before the result arrives
+curl -i -X POST http://localhost:8000/mining/run \
+  -H "Content-Type: application/json" -d '{"log_name": "orders"}'
+
+curl "http://localhost:8000/tasks/list"                     # all tasks: pid, endpoint, parameters, state
+curl "http://localhost:8000/tasks/inspect?pid=<pid>"        # one of them
+curl "http://localhost:8000/tasks/retrieve?pid=<pid>"       # its result; add &wait=true to wait for it
+curl -X POST "http://localhost:8000/tasks/cancel?pid=<pid>"
+```
+
+Because the header is sent before the outcome is known, the HTTP status of a task's own response is
+always 200. To see whether it failed, check `code` in the body or `state` in `/tasks/inspect`.
+
+Tasks and their results are kept in `output/tasks`, so they are still there when Siesta is started
+again. A task that was running when Siesta stopped is listed as `interrupted`; send its request
+again. Cancelling an indexing run undoes the file it was working on.
+
 ## How requests work
 
 Index a log once. Every other request names that log and reads its stored tables, not the
@@ -222,23 +253,27 @@ original file.
 
 | Request | What Siesta does | Reads | Writes |
 |---|---|---|---|
-| `POST /indexing/run` | Stores the uploaded file, maps its columns, orders events within each trace, then updates the indexes | uploaded file or Kafka topic | all index tables |
+| `POST /indexing/upload` | Stores a file until the next indexing run | – | the file |
+| `POST /indexing/run` | Maps the columns of the uploaded files, orders events within each trace, then updates the indexes | uploaded files or Kafka topic | all index tables |
 | `POST /querying/detection` | Uses the pair index to discard traces that cannot match, then checks the pattern on the rest | `pairs_index` | – |
 | `POST /querying/statistics` | Looks up counts and durations for each pair of activities in the pattern | `count_table` | – |
 | `POST /querying/exploration` | Ranks the activities most likely to follow a pattern | `count_table`, `pairs_index` | – |
 | `POST /mining/run` | Mines the traces that changed since the last run and updates the stored constraints | `sequence_table`, `activity_index` | `declare_constraints/`, CSV in `output/` |
 | `POST /analyser/<method>` | Runs one analysis, group comparison or model discovery | `sequence_table` | result file in `output/` |
 | `/manager/<action>` | Lists, inspects or deletes logs; runs read-only SQL on their tables | any table | – |
+| `/tasks/<action>` | Lists, inspects, retrieves or cancels the tasks of the other requests | `output/tasks` | – |
 
 <details>
-<summary><b>All <code>/analyser</code> and <code>/manager</code> endpoints</b></summary>
+<summary><b>All <code>/indexing</code>, <code>/analyser</code>, <code>/manager</code> and <code>/tasks</code> endpoints</b></summary>
 
 | Group | Endpoints |
 |---|---|
+| Indexing | `POST upload`, `POST run`, `GET batches`, `DELETE delete_batch` |
 | Analysis | `directly_follows`, `loop_detection`, `durations`, `bottlenecks`, `attribute_deviations`, `temporal_deviations` |
 | Group comparison | `ngrams`, `rare_rules`, `targeted_rules` |
 | Process models | `dfg_model`, `bpmn`, `petri_net` |
 | Management | `GET namespaces`, `GET log_metadata`, `GET tables`, `POST query`, `DELETE delete_log`, `DELETE delete_namespace` |
+| Tasks | `GET list`, `GET inspect`, `GET retrieve`, `POST cancel` |
 
 </details>
 
@@ -264,7 +299,10 @@ The **system configuration** is read once at startup. Keys you leave out use the
   "s3_secret_key": "minioadmin",
   "spark_master": "local[*]",
   "spark_driver_memory": "8g",
-  "api": { "host": "0.0.0.0", "port": 8000 }
+  "api": { "host": "0.0.0.0", "port": 8000 },
+  "task_dir": "output/tasks",
+  "task_history": 200,
+  "max_concurrent_tasks": 16
 }
 ```
 
@@ -279,7 +317,7 @@ Each **request** has its own configuration, as in the examples above. The most u
 |---|---|---|---|
 | all | `log_name`, `storage_namespace` | `example_log`, `siesta` | which log, in which bucket |
 | indexing | `field_mappings` | – | columns for each format (`csv`, `xes`, `json`); a list such as `["order_id", "region"]` combines columns |
-| indexing | `clear_existing` | `false` | delete the log's indexes first instead of extending them |
+| upload, streaming | `clear_existing` | `false` | first delete everything stored for the log: indexes, constraints and files |
 | indexing | `lookback` | `7d` | how far back new events are paired with earlier ones |
 | mining | `categories` | `["*"]` | `positional`, `existential`, `ordered`, `unordered`, `negation` |
 | mining | `support_threshold`, `confidence_threshold` | `0.0` | keep only constraints at or above these values (0 to 1) |
@@ -342,10 +380,19 @@ python main.py <module> --config config/siesta.config.json <module option> <file
 | `analyser` | `--analyser_config` | [config/analyser.config.json](config/analyser.config.json) |
 
 The files take the same keys as the API requests, plus `log_path` for `indexer` and `method` for
-`executor` and `analyser`. The samples use the bundled log
+`executor` and `analyser`. Without `log_path`, `indexer` indexes the uploaded files. The samples use the bundled log
 [datasets/groundtruth.csv](datasets/groundtruth.csv): run `indexer` once, then the others in any
 order. For your own log, change `log_name` in each file, and `log_path` and `field_mappings` in
 the index configuration.
+
+These runs are recorded as tasks too. `tasks` shows them, and those of the API:
+
+```bash
+python main.py tasks --config config/siesta.config.json --list      # or --inspect <pid>, --retrieve <pid>
+```
+
+Ctrl+C ends a run, which is then listed as `interrupted`. Do not change the same log from the command
+line and the API at the same time.
 
 ### Run the tests
 
@@ -358,7 +405,7 @@ python tests/install_dependencies.py
 python -m pytest tests
 ```
 
-A full run takes about 20 minutes, most of it for the crash-recovery tests; `-m "not slow"` skips
+A full run takes about 30 minutes, most of it for the crash-recovery and cancellation tests; `-m "not slow"` skips
 those. Without MinIO, the tests that need storage are skipped. The Kafka
 streaming tests are skipped unless a broker runs on `localhost:9092`; to include them, start it
 first with `docker compose up -d --build kafka`.
@@ -378,9 +425,9 @@ The tests write only to the `siesta-test` bucket and clear their own logs at the
 main.py               entry point: API server or command line
 siesta/
   api/                turns module routes into FastAPI endpoints
-  core/               configuration, Spark session, module discovery, interfaces
+  core/               configuration, Spark session, tasks, module discovery, interfaces
   model/              event, table and constraint schemas
-  modules/            index, query, mine, analyser, manager
+  modules/            index, query, mine, analyser, manager, tasks
   storage/S3/         storage backend
   dockerbase/         Dockerfiles, including the all-in-one image
 config/               sample configurations
@@ -411,6 +458,11 @@ class Counting(SiestaModule):
         log = MetaData(storage_namespace=storage_namespace, log_name=log_name)
         return {"events": get_storage_manager().read_sequence_table(log).count()}
 ```
+
+Requests to the module run as tasks, each on its own copy of the module object: attributes can hold
+the state of a request, but are not shared between requests. For a quick lookup that needs no pid,
+add `{"task": False}` as a third element to the route. Use `log_lock` from
+[siesta/core/taskManager.py](siesta/core/taskManager.py) around code that changes a log's tables.
 
 The URL prefix is the class name in lower case. Implement `cli_run(args)` to support the command
 line, and list extra dependencies in a `requirements.txt` in the module's folder.

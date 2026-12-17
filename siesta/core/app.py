@@ -1,15 +1,25 @@
 import importlib
 import pkgutil
-from typing import List, Type, Dict
+from typing import Any, List, Type, Dict
 from siesta.core.interfaces import SiestaModule, StorageManager
 import siesta.modules as modules
 import siesta.core.sparkManager as SparkManager
 from siesta.core.storageFactory import StorageManagerFactory, set_storage_manager
 from siesta.core.config import initialize_config, load_config
+import siesta.core.taskManager as TaskManager
+from fastapi.responses import FileResponse
 import argparse
 import logging
+import os
 
 logger = logging.getLogger(__name__)
+
+
+def _as_result(value: Any) -> Any:
+    """What a command-line run returned; modules that write a file return its path."""
+    if isinstance(value, str) and os.path.isfile(value):
+        return FileResponse(value, filename=os.path.basename(value))
+    return value
 
 
 class Siesta:
@@ -43,7 +53,12 @@ class Siesta:
         # Reuse the already-initialized module instance
         if parsed_args.module in app.module_instances:
             mod = app.module_instances[parsed_args.module]
-            mod.cli_run(unknown_args)
+            if mod.cli_as_task:
+                TaskManager.get_task_manager().run_inline(
+                    f"CLI {mod.name}", lambda: _as_result(mod.cli_run(unknown_args)), {"args": unknown_args}
+                )
+            else:
+                mod.cli_run(unknown_args)
         else:
             logger.error(f"Module {parsed_args.module} not found")
         
@@ -77,6 +92,9 @@ class Siesta:
         # Initialize global config accessor
         initialize_config(self.config)
         
+        # Start Task Manager
+        TaskManager.startup(self.config)
+
         # Start Spark Manager
         SparkManager.startup(self.config)
         

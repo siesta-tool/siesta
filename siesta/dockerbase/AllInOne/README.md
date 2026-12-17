@@ -1,6 +1,6 @@
 # Siesta all-in-one image (`balaktsis/siesta`)
 
-Siesta indexes, queries, mines and analyses event logs (CSV, XES) on
+Siesta indexes, queries, mines and analyses event logs (CSV, XES, JSON) on
 Apache Spark. This image runs the whole stack in **one container**:
 
 | Process | Port variable | Internal default |
@@ -55,9 +55,10 @@ then sit on the host's loopback, so their default ports must be free there.
 Example: index a CSV log, then query it:
 
 ```bash
-curl -X POST http://localhost:8000/indexing/run \
-  -F 'index_config={"log_name":"mylog","storage_namespace":"siesta","field_mappings":{"csv":{"trace_id":"trace_id","activity":"activity","start_timestamp":"timestamp"}}}' \
-  -F "log_file=@mylog.csv"
+curl -X POST http://localhost:8000/indexing/upload -F log_name=mylog -F log_file=@mylog.csv
+
+curl -X POST http://localhost:8000/indexing/run -H 'Content-Type: application/json' \
+  -d '{"log_name":"mylog","field_mappings":{"csv":{"trace_id":"trace_id","activity":"activity","start_timestamp":"timestamp"}}}'
 ```
 
 ## docker compose

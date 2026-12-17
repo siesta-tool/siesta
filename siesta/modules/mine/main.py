@@ -11,7 +11,7 @@ from siesta.core.interfaces import SiestaModule, StorageManager
 from siesta.core.config import get_system_config
 from siesta.core.logger import timed
 from siesta.core.storageFactory import get_storage_manager
-from siesta.core.sparkManager import cleanup as spark_cleanup
+from siesta.core.taskManager import log_lock, release_spark_memory
 from siesta.modules.mine.existential import discover_existential
 from siesta.modules.mine.positional import discover_positional
 from siesta.modules.mine.ordered import discover_ordered
@@ -128,7 +128,8 @@ class Mining(SiestaModule):
         logger.info(f"Running mining with args: {mining_config}")
         
         start_time = time.time()
-        self.mine(caller="api")
+        with log_lock(self.mining_config["storage_namespace"], self.mining_config["log_name"]):
+            self.mine(caller="api")
         end_time = time.time()
 
         logger.info(f"Completed in {end_time - start_time} seconds. Results available at {self.mining_config['output_path']}.")
@@ -266,6 +267,13 @@ class Mining(SiestaModule):
 
         self.metadata = self.storage.read_metadata_table(self.metadata) 
         evolved_df = self.storage.read_sequence_table(self.metadata, filter_out="mined" if not self.mining_config.get("force_recompute", False) else None)
+
+        # The miners update the stored constraints one category after the other. Forget what was mined
+        # until all are done: if this run fails, is cancelled or killed, the next mines all traces again.
+        last_mined_timestamp = self.metadata.last_mined_timestamp
+        self.metadata.last_mined_timestamp = None
+        self.storage.write_metadata_table(self.metadata)
+
         # Drop per-event attributes (and any other unused columns) right after the
         # fetch: no miner consumes them, but the sequence table's `attributes` map
         # is heavy and would otherwise be materialised by the cache below and
@@ -308,7 +316,7 @@ class Mining(SiestaModule):
                 constraints_df = constraints_df.withColumn(col_name, F.lit(None).cast("string"))
 
         # Update metadata with new last mining timestamp based on the max timestamp of the evolved traces
-        self.metadata.last_mined_timestamp = evolved_df.agg({"start_timestamp": "max"}).collect()[0][0] if not evolved_df.rdd.isEmpty() else self.metadata.last_mined_timestamp
+        self.metadata.last_mined_timestamp = evolved_df.agg({"start_timestamp": "max"}).collect()[0][0] if not evolved_df.rdd.isEmpty() else last_mined_timestamp
         evolved_df.unpersist()
         self.storage.write_metadata_table(self.metadata)
 
@@ -321,7 +329,7 @@ class Mining(SiestaModule):
             df.unpersist(blocking=False)
 
         # Release Delta metadata and any remaining cached data
-        spark_cleanup()
+        release_spark_memory()
 
 
     def _output_constraints(self, constraints_df: DataFrame, trace_count: int):

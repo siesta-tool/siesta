@@ -24,10 +24,19 @@ class SiestaModule(ABC):
                 # Initialization code here
                 pass
             ...
+
+       Every request runs as a task (siesta.core.taskManager) on its own shallow copy of the
+       module, so attributes can hold the state of one request, but not state that requests share.
+
+       A route can have a third element with options for FastAPI's route decorator, and:
+        - "task": False runs the endpoint as a plain request, without a pid. For quick lookups.
+        - "media_type": function that gets the endpoint's arguments and returns the content type
+          of the response, if it is not always JSON. It is sent before the endpoint has finished.
     """
     
     name: ClassVar[str] = "Unnamed Module"
     version: ClassVar[str] = "unversioned"
+    cli_as_task: ClassVar[bool] = True  # whether command-line runs are recorded as tasks
 
     ApiMethod: TypeAlias = Literal["GET", "POST", "PUT", "DELETE"]
     ApiRoute: TypeAlias = Tuple[ApiMethod, Callable] | Tuple[ApiMethod, Callable, Dict[str, Any]]
@@ -152,7 +161,8 @@ class StorageManager(ABC):
     @abstractmethod
     def log_exists(self, task_config: Dict[str, Any]) -> bool:
         """
-        Check whether a log dataset already exists in the storage backend.
+        Check whether a log has been indexed (or is being streamed). False if files were only
+        uploaded for it.
 
         Args:
             task_config: Configuration dictionary containing at least 'log_name'
@@ -258,7 +268,38 @@ class StorageManager(ABC):
             The URI to access the uploaded file (e.g., s3a://bucket/path)
         """
         pass
-    
+
+    @abstractmethod
+    def ensure_namespace(self, storage_namespace: str) -> None:
+        """Create the storage namespace (e.g. an S3 bucket) if it does not exist."""
+        pass
+
+    @abstractmethod
+    def add_pending_batch(self, metadata: MetaData, batch: str) -> None:
+        """
+        Queue an uploaded file for indexing.
+
+        Args:
+            metadata: MetaData object identifying the log
+            batch: Name of the file in storage. Batches are indexed in alphabetical order.
+        """
+        pass
+
+    @abstractmethod
+    def list_pending_batches(self, metadata: MetaData) -> list[Dict[str, Any]]:
+        """
+        Uploaded files of a log that are not indexed yet, in the order they must be indexed.
+
+        Returns:
+            List of {"batch": name, "path": URI of the file, "uploaded_at": ISO timestamp}
+        """
+        pass
+
+    @abstractmethod
+    def remove_pending_batch(self, metadata: MetaData, batch: str, delete_file: bool = False) -> None:
+        """Take a batch off the queue, because it is indexed or (with delete_file) unwanted."""
+        pass
+
     @abstractmethod
     def begin_indexing_step(self, metadata: MetaData, step: str, batch_id: Any, tables: list[str]) -> bool:
         """
@@ -289,9 +330,10 @@ class StorageManager(ABC):
         pass
 
     @abstractmethod
-    def get_indexing_step_state(self, metadata: MetaData, step: str) -> str | None:
+    def get_indexing_step_state(self, metadata: MetaData, step: str, batch_id: Any = None) -> str | None:
         """'unfinished' if the step was started but not completed, 'done' if its last run
-        was completed or undone, None if the log never had such a step."""
+        was completed or undone, None if the log never had such a step. With a batch_id,
+        None as well if the last run was about another batch."""
         pass
 
     @abstractmethod
