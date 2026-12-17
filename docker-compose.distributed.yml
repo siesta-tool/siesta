@@ -4,7 +4,10 @@
 #   2. Swarm does not build images: every node pulls balaktsis/siesta-api and
 #      balaktsis/siesta-spark from Docker Hub (published with each release). To run
 #      modified images, push your own builds to a registry and change the `image:` fields.
-#   3. Deploy:            docker stack deploy -c docker-compose.distributed.yml siesta
+#   3. On the node that runs siesta-api, create a writable output directory in the repository
+#      (Swarm does not create bind-mount sources, and the API runs as UID 1001):
+#                         mkdir -p output && chmod a+rwx output
+#   4. Deploy:            docker stack deploy -c docker-compose.distributed.yml siesta
 
 networks:
   siesta-net:

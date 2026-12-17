@@ -1,204 +1,375 @@
-# Siesta Framework
+<p align="center">
+  <img src="ui/siesta-tool-logo.png" alt="Siesta" width="320">
+</p>
 
-Siesta is a Spark-based process mining and querying framework for event logs.
+<p align="center">
+  <b>Advanced, domain-agnostic log management at scale.</b>
+</p>
 
-<img height="600" alt="image" src="https://github.com/user-attachments/assets/82c79a54-eb4d-4bd6-8f63-3bcf028d977b" />
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+  <a href="https://hub.docker.com/r/balaktsis/siesta"><img src="https://img.shields.io/docker/v/balaktsis/siesta?sort=semver&label=docker" alt="Docker image version"></a>
+  <img src="https://img.shields.io/badge/python-3.12-3776AB" alt="Python 3.12">
+  <img src="https://img.shields.io/badge/Apache%20Spark-4.0.1-E25A1C" alt="Apache Spark 4.0.1">
+</p>
 
-Siesta can run as:
-- an API server (FastAPI), or
-- module-oriented CLI jobs (Index, mining, query).
+<p align="center">
+  <a href="https://siesta-tool.github.io">Documentation</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#development">Development</a>
+</p>
 
-Core data assumptions:
-- `trace_id` is a string
-- `activity` is a string
-- `position` inside a trace is 0-indexed integer (derived from timestamp)
+Siesta works on any log whose events have a **trace ID**, an **activity** and a **timestamp**:
+orders, support tickets, patient pathways, machine or application logs. You map your columns to
+those three fields, and Siesta builds indexes that every later request reuses.
 
-## What each module does
+- **Index** CSV, XES or JSON files, or a Kafka stream. New events extend the existing indexes.
+- **Query** for patterns with gaps, repetition, alternatives, negation and attribute conditions.
+- **Mine** Declare constraints, i.e. the rules that traces follow ("every *paid* is followed by *shipped*").
+- **Analyse** loops, durations, bottlenecks and deviations, compare groups of traces, and
+  discover process models (BPMN, Petri net, directly-follows graph).
 
-- `Index`: ingests batch/stream events and builds storage indexes/tables.
-- `mining`: discovers constraints from stored traces.
-- `query`: executes statistics/detection/exploration queries over indexed logs.
+It runs on Apache Spark and S3-compatible storage, on one machine or a cluster, and is used
+through a REST API, a command line or a [web UI](ui/README.md).
+
+## Quick start
+
+### Option A: Docker image
+
+The all-in-one image contains the API, Spark and MinIO. You only need Docker and about 5 GB of
+free memory.
+
+```bash
+docker run -d --name siesta \
+  -e SIESTA_API_PORT=8000 -p 8000:8000 \
+  -e MINIO_ROOT_PASSWORD=change-me-please \
+  -v siesta-data:/data \
+  balaktsis/siesta:latest
+```
+
+For ports, memory, credentials and external Spark clusters, see the
+[all-in-one image guide](siesta/dockerbase/AllInOne/README.md).
+
+### Option B: clone the repository
+
+Docker Compose runs the API from your working copy, next to MinIO and Spark:
+
+```bash
+git clone https://github.com/siesta-tool/siesta.git
+cd siesta
+docker compose up -d siesta-api
+```
+
+### Check that it is running
+
+Startup takes about a minute. Then this returns `"status":"ok"`:
+
+```bash
+curl http://localhost:8000/health
+```
+
+Every endpoint can be tried from the browser at <http://localhost:8000/docs>.
+
+> [!WARNING]
+> The API has no authentication or TLS. Do not expose it to an untrusted network.
+
+## Usage
+
+This example indexes a small order log and then asks questions about it. It works with either
+option above.
+
+### 1. Index a log
+
+```bash
+cat > orders.csv <<'EOF'
+order_id,event,time,channel
+o1,placed,2025-01-01T09:00:00,web
+o1,paid,2025-01-01T09:05:00,web
+o1,shipped,2025-01-02T08:00:00,web
+o2,placed,2025-01-01T10:00:00,app
+o2,cancelled,2025-01-01T10:30:00,app
+o3,placed,2025-01-01T11:00:00,web
+o3,paid,2025-01-01T11:02:00,web
+o3,packed,2025-01-01T15:00:00,web
+o3,shipped,2025-01-03T09:00:00,web
+EOF
+```
+
+The index configuration names the log and maps your columns to Siesta's fields:
+
+```bash
+cat > index.json <<'EOF'
+{
+  "log_name": "orders",
+  "field_mappings": {
+    "csv": {
+      "trace_id": "order_id",
+      "activity": "event",
+      "start_timestamp": "time",
+      "attributes": ["channel"]
+    }
+  }
+}
+EOF
+
+curl -X POST http://localhost:8000/indexing/run \
+  -F "index_config=<index.json" \
+  -F "log_file=@orders.csv"
+```
+
+To add events later, post a file that contains only the new ones, with the same `log_name`.
+Posting the same events again stores them twice; to start over, add `"clear_existing": true`.
+
+### 2. Query a pattern
+
+Which orders were paid and then shipped without being packed in between?
+
+```bash
+curl -X POST http://localhost:8000/querying/detection \
+  -H "Content-Type: application/json" \
+  -d '{"log_name": "orders", "query": {"pattern": "paid !packed shipped"}}'
+```
+
+The answer is `o1`, with the positions of the matching events (counted from 0):
+
+```json
+{"code": 200, "total": 1, "detected": [{"trace_id": "o1", "positions": [1, 2], "...": "..."}]}
+```
+
+| Pattern | Matches traces where |
+|---|---|
+| `placed shipped` | `shipped` comes after `placed`, with anything in between |
+| `placed paid packed* shipped` | `packed` may occur any number of times, or not at all (`+` one or more, `?` at most one) |
+| `placed (cancelled\|\|shipped)` | either activity follows |
+| `paid !packed shipped` | `packed` does not occur between the two |
+| `placed[channel="web"] shipped` | the `placed` event has that attribute value |
+| `placed[position=$1] shipped[position=$1+2]` | `shipped` is exactly two positions after `placed` |
+
+The full syntax is in the
+[pattern language reference](https://siesta-tool.github.io/usage/pattern-language/).
+
+### 3. Mine constraints
+
+```bash
+curl -X POST http://localhost:8000/mining/run \
+  -H "Content-Type: application/json" \
+  -d '{
+    "log_name": "orders",
+    "categories": ["ordered"],
+    "support_threshold": 0.6,
+    "confidence_threshold": 0.9
+  }'
+```
+
+One of the rules it finds is `response(paid, shipped)`: every paid order is later shipped.
+
+### 4. Analyse and model
+
+```bash
+# The two slowest transitions
+curl -X POST http://localhost:8000/analyser/bottlenecks \
+  -H "Content-Type: application/json" \
+  -d '{"log_name": "orders", "top_k": 2}'
+
+# A process model as an image ("model" returns the BPMN file, "html" an interactive graph)
+curl -X POST http://localhost:8000/analyser/bpmn \
+  -H "Content-Type: application/json" \
+  -d '{"log_name": "orders", "output_format": "png"}' -o orders.png
+```
+
+## How requests work
+
+Index a log once. Every other request names that log and reads its stored tables, not the
+original file.
+
+| Request | What Siesta does | Reads | Writes |
+|---|---|---|---|
+| `POST /indexing/run` | Stores the uploaded file, maps its columns, orders events within each trace, then updates the indexes | uploaded file or Kafka topic | all index tables |
+| `POST /querying/detection` | Uses the pair index to discard traces that cannot match, then checks the pattern on the rest | `pairs_index` | – |
+| `POST /querying/statistics` | Looks up counts and durations for each pair of activities in the pattern | `count_table` | – |
+| `POST /querying/exploration` | Ranks the activities most likely to follow a pattern | `count_table`, `pairs_index` | – |
+| `POST /mining/run` | Mines the traces that changed since the last run and updates the stored constraints | `sequence_table`, `activity_index` | `declare_constraints/`, CSV in `output/` |
+| `POST /analyser/<method>` | Runs one analysis, group comparison or model discovery | `sequence_table` | result file in `output/` |
+| `/manager/<action>` | Lists, inspects or deletes logs; runs read-only SQL on their tables | any table | – |
+
+<details>
+<summary><b>All <code>/analyser</code> and <code>/manager</code> endpoints</b></summary>
+
+| Group | Endpoints |
+|---|---|
+| Analysis | `directly_follows`, `loop_detection`, `durations`, `bottlenecks`, `attribute_deviations`, `temporal_deviations` |
+| Group comparison | `ngrams`, `rare_rules`, `targeted_rules` |
+| Process models | `dfg_model`, `bpmn`, `petri_net` |
+| Management | `GET namespaces`, `GET log_metadata`, `GET tables`, `POST query`, `DELETE delete_log`, `DELETE delete_namespace` |
+
+</details>
 
 ## Architecture
-![Siesta Framework Architecture](siesta-architecture.svg)
 
-## Project layout
+![Siesta architecture: the API and its modules run Spark jobs over tables behind an abstract StorageManager](siesta-architecture.svg)
 
-- `main.py`: top-level entrypoint.
-- `siesta/core`: framework bootstrapping (config, Spark, storage factory, interfaces).
-- `siesta/model`: shared schemas and typed config/data models (system, storage, mining/event structures).
-- `siesta/modules`: feature modules (`Index`, `Mining`, `Querying`).
-- `siesta/storage`: storage implementations (currently S3/MinIO-based).
-- `config`: sample runtime and module config JSON files.
-- `docker-compose.yml` + `siesta/dockerbase`: API + Spark + MinIO + Kafka stack.
-- `tests`: integration/unit tests and test utilities.
+Siesta is one Python process. It serves the API, loads the modules and drives Spark, which runs
+inside that process by default or on a standalone cluster. Modules reach each log's tables through
+the abstract `StorageManager`. The default backend, `S3Manager`, keeps them under
+`<storage_namespace>/<log_name>/` in MinIO or another S3-compatible store;
+[other backends](#add-a-storage-backend) can be added.
 
-## Dependencies
+## Configuration
 
-Requirements are split per submodule (`**/requirements.txt`).
+The **system configuration** is read once at startup. Keys you leave out use the defaults in
+[siesta/core/config.py](siesta/core/config.py).
 
-Install all framework dependencies:
-
-```bash
-python3 siesta/install_dependencies.py
+```json
+{
+  "s3_endpoint": "http://localhost:9000",
+  "s3_access_key": "minioadmin",
+  "s3_secret_key": "minioadmin",
+  "spark_master": "local[*]",
+  "spark_driver_memory": "8g",
+  "api": { "host": "0.0.0.0", "port": 8000 }
+}
 ```
 
-Install test dependencies:
+| File | Used for |
+|---|---|
+| [config/siesta.config.json](config/siesta.config.json) | running Siesta directly on your machine |
+| [config/siesta.docker.config.json](config/siesta.docker.config.json) | Docker Compose, the default there |
+
+Each **request** has its own configuration, as in the examples above. The most used keys:
+
+| Request | Key | Default | Meaning |
+|---|---|---|---|
+| all | `log_name`, `storage_namespace` | `example_log`, `siesta` | which log, in which bucket |
+| indexing | `field_mappings` | – | columns for each format (`csv`, `xes`, `json`); a list such as `["order_id", "region"]` combines columns |
+| indexing | `clear_existing` | `false` | delete the log's indexes first instead of extending them |
+| indexing | `lookback` | `7d` | how far back new events are paired with earlier ones |
+| mining | `categories` | `["*"]` | `positional`, `existential`, `ordered`, `unordered`, `negation` |
+| mining | `support_threshold`, `confidence_threshold` | `0.0` | keep only constraints at or above these values (0 to 1) |
+| analyser | `grouping_key` | trace ID | analyse by an attribute instead of by trace (loops, durations, bottlenecks) |
+
+Swagger (`/docs`) and the
+[configuration reference](https://siesta-tool.github.io/configuration/) list every key.
+
+### Running Spark on a cluster
+
+`spark_master` decides where Spark runs:
+
+- `local[*]` (default) or `local[N]`: inside the Siesta process, on all or N cores.
+- `spark://host:7077`: on a standalone cluster. Docker Compose already starts one at
+  `spark://spark-master:7077`.
+
+For several machines, [docker-compose.distributed.yml](docker-compose.distributed.yml) deploys
+the stack with Docker Swarm. The steps are at the top of that file.
+
+## Development
+
+### Set up
+
+With Docker Compose, the API container runs your working copy. After a code change, restart it:
 
 ```bash
-python3 tests/install_dependencies.py
+docker compose restart siesta-api
+docker compose logs -f siesta-api
 ```
 
-## Running Siesta
-
-### 1. API mode
-
-Default config (from siesta/model/SystemModel/DEFAULT_SYSTEM_CONFIG):
-
-```bash
-python3 main.py
-```
-
-Specific system config:
-
-```bash
-python3 main.py --config config/siesta.config.json
-```
-
-API routes are auto-registered from modules and exposed as:
-- `POST /indexing/run`
-- `POST /mining/run`
-- `POST /querying/run`
-
-### 2. CLI module mode
-
-General pattern:
-
-```bash
-python3 main.py --config <system_config.json> <module> <module_args>
-```
-
-Examples:
-
-```bash
-# Index (batch/stream setup)
-python3 main.py --config config/siesta.config.json Index --index_config config/Index.config.json
-
-# Mining
-python3 main.py --config config/siesta.config.json mining --mining_config config/mining.config.json
-
-# Querying
-python3 main.py --config config/siesta.config.json query --query_config config/query.config.json
-```
-
-## Configuration files
-
-- `config/siesta.config.json`: local host-oriented system config.
-- `config/siesta.docker.config.json`: container-network hostnames (`minio`, `kafka`, `spark-master`).
-- `config/Index.config.json`: ingestion and field mappings.
-- `config/mining.config.json`: mining categories, thresholds, output path.
-- `config/query.config.json`: method and query payload.
-
-`spark_master` selects how Spark runs:
-
-- `local[*]` (the default, also when the key is absent) or `local[N]`: Spark runs inside the
-  Siesta process, on all or N cores.
-- `spark://host:port`: Siesta connects to that Spark standalone cluster.
-
-## Docker (recommended for full stack)
-
-Start API and dependencies:
-
-```bash
-docker compose up siesta-api
-```
-
-Use Docker-aware config explicitly (service-to-service hostnames):
-
-```bash
-SIESTA_CONFIG=/workspace/config/siesta.docker.config.json docker compose up siesta-api
-```
-
-The API and Spark images are pulled from Docker Hub (`balaktsis/siesta-api`,
-`balaktsis/siesta-spark`, published with each release); the repository is mounted into the
-API container, so code changes need no rebuild. After changing a Dockerfile or a
-`requirements.txt`, rebuild locally, the Spark image first since the API image is built on it:
+After changing a Dockerfile or a `requirements.txt`, rebuild the images, Spark first:
 
 ```bash
 docker compose build spark-master && docker compose build siesta-api
 ```
 
-This starts:
-- `siesta-api` in localhost:8000
-- `spark-master`, `spark-worker`, `spark-worker2`
-- `minio`
-- `kafka`, `zookeeper`
-
-`siesta/dockerbase` contains image definitions and entrypoints used by compose:
-- `API/`: API container image and startup script.
-- `Spark/`: Spark image and logging config.
-- `Kafka/`: Kafka image and startup script.
-
-### Spark: default vs. distributed execution
-
-`docker-compose.yml` starts a Spark standalone cluster on a single host: `spark-master` plus
-`spark-worker`/`spark-worker2`, each with 12 cores / 12G (override via `SPARK_WORKER_CORES` /
-`SPARK_WORKER_MEMORY`). `siesta-api` only submits work to it when `spark_master` in its config is
-`spark://spark-master:7077`; with `local[*]` (the default) Spark runs inside the API container.
-
-`sparkManager.py` resolves each Spark setting in this order: key in the `SIESTA_CONFIG` JSON →
-`SPARK_*` env var → built-in default. With the default `config/siesta.docker.config.json`:
-- driver memory `12g` and executor memory `10g` come from the JSON (`spark_driver_memory`,
-  `spark_executor_memory`), so the matching env vars have no effect unless you remove those keys;
-- executor cores, max cores, memory overhead, shuffle partitions and driver host/port are unset,
-  so Spark's own defaults apply (one executor per worker using all its cores).
-
-For distributed execution across multiple machines, use `docker-compose.distributed.yml`: the
-same services as a Docker Swarm stack, with the driver/executor sizing set on `siesta-api`
-(`SPARK_DRIVER_HOST`, `SPARK_DRIVER_PORT`, `SPARK_BLOCKMANAGER_PORT`, `SPARK_DRIVER_MEMORY`,
-`SPARK_EXECUTOR_*`, `SPARK_CORES_MAX`, `SPARK_SHUFFLE_PARTITIONS`) and per-node placement
-constraints (`node.labels.host == node-name-N`). See the comment block at the top of that file for
-node labels, image registry setup and the deploy command
-(`docker stack deploy -c docker-compose.distributed.yml siesta`).
-
-### All-in-one image (`balaktsis/siesta`)
-
-A single image with the Siesta API, Spark and MinIO, for running Siesta without
-cloning the repository:
+To run Siesta without a container you need Python 3.12 and Java 17 or later. MinIO can still come
+from Compose:
 
 ```bash
-docker run -d --name siesta -e SIESTA_API_PORT=8000 -p 8000:8000 -v siesta-data:/data balaktsis/siesta:latest
+docker compose up -d minio
+python3.12 -m venv .venv && source .venv/bin/activate
+python siesta/install_dependencies.py
+python main.py --config config/siesta.config.json
 ```
 
-Each service is exposed only if its `SIESTA_*_PORT` variable is set. Spark runs inside the API
-process by default (`local[*]`); `SIESTA_SPARK_MASTER` switches to an in-container Spark master and
-worker (`embedded`) or an external cluster (`spark://host:port`). See
-[`siesta/dockerbase/AllInOne/README.md`](siesta/dockerbase/AllInOne/README.md) for configuration,
-the compose example and how to build and push the image.
+### Command line
 
-## Extending Siesta (developer hints)
+Each module also runs as a one-off job. The module name comes first:
 
-### Add a new module
+```bash
+python main.py <module> --config config/siesta.config.json <module option> <file.json>
+```
 
-1. Create `siesta/modules/<YourModule>/main.py`.
-2. Implement a class that extends `SiestaModule`:
-	- set `name` and `version`
-	- implement `startup()`
-	- implement `cli_run(args, **kwargs)`
-	- optionally implement `register_routes()` for API endpoints
-3. Add module-specific dependencies in `siesta/modules/<YourModule>/requirements.txt`.
+| Module | Option | Sample file |
+|---|---|---|
+| `indexer` | `--index_config` | [config/index.config.json](config/index.config.json) |
+| `executor` (queries) | `--query_config` | [config/query.config.json](config/query.config.json) |
+| `miner` | `--mining_config` | [config/mining.config.json](config/mining.config.json) |
+| `analyser` | `--analyser_config` | [config/analyser.config.json](config/analyser.config.json) |
 
-Module discovery is automatic from `siesta.modules.*.main`.
+The files take the same keys as the API requests, plus `log_path` for `indexer` and `method` for
+`executor` and `analyser`. Set `log_name` and `log_path` in the samples to your own log first.
 
-### Add a new storage backend
+### Project layout
 
-1. Implement a new class extending `StorageManager` (see `siesta/core/interfaces.py`).
-2. Add it under `siesta/storage/<Backend>/`.
-3. Register it in `StorageManagerFactory._registry` (in `siesta/core/storageFactory.py`).
-4. Set `storage_type` in system/module config to your backend key.
+```text
+main.py               entry point: API server or command line
+siesta/
+  api/                turns module routes into FastAPI endpoints
+  core/               configuration, Spark session, module discovery, interfaces
+  model/              event, table and constraint schemas
+  modules/            index, query, mine, analyser, manager
+  storage/S3/         storage backend
+  dockerbase/         Dockerfiles, including the all-in-one image
+config/               sample configurations
+datasets/             small sample logs
+tests/                test suite
+ui/                   Streamlit web UI
+```
 
-## Practical run order
+### Add a module
 
-1. Run Index on a log.
-2. Run mining/query on the same `log_name` and `storage_namespace`.
-3. Check outputs under `output/` (and persisted data in configured storage).
+Create `siesta/modules/<name>/__init__.py` and `siesta/modules/<name>/main.py`. Siesta finds the
+module at startup, with no registration:
+
+```python
+from siesta.core.interfaces import SiestaModule
+from siesta.core.storageFactory import get_storage_manager
+from siesta.model.StorageModel import MetaData
+
+
+class Counting(SiestaModule):
+    name = "counter"        # command-line name
+    version = "1.0.0"
+
+    def register_routes(self):
+        return {"events": ("GET", self.count_events)}   # GET /counting/events
+
+    def count_events(self, log_name: str, storage_namespace: str = "siesta"):
+        log = MetaData(storage_namespace=storage_namespace, log_name=log_name)
+        return {"events": get_storage_manager().read_sequence_table(log).count()}
+```
+
+The URL prefix is the class name in lower case. Implement `cli_run(args)` to support the command
+line, and list extra dependencies in a `requirements.txt` in the module's folder.
+
+### Add a storage backend
+
+1. Implement `StorageManager` from [siesta/core/interfaces.py](siesta/core/interfaces.py) in
+   `siesta/storage/<Backend>/`.
+2. Add it to `_registry` in [siesta/core/storageFactory.py](siesta/core/storageFactory.py).
+3. Add its table paths to `MetaData` in [siesta/model/StorageModel.py](siesta/model/StorageModel.py).
+4. Set `storage_type` in the system configuration to its key.
+
+The documentation site has longer guides for
+[modules](https://siesta-tool.github.io/extending/modules/),
+[storage backends](https://siesta-tool.github.io/extending/storage/) and
+[contributing](https://siesta-tool.github.io/extending/contributing/).
+
+## Research
+
+Siesta is developed at the [Datalab](https://datalab.csd.auth.gr/), Aristotle University of
+Thessaloniki. If you use it in academic work, please
+[cite it](https://siesta-tool.github.io/research/citing/).
+
+## License
+
+[MIT](LICENSE)

@@ -1,182 +1,223 @@
-<svg width="100%" viewBox="0 0 680 820" xmlns="http://www.w3.org/2000/svg" role="img">
-<title>Siesta Framework Architecture</title>
-<desc>Layered architecture diagram of the Siesta process mining framework, showing entry points, core layer, modules, storage abstraction, and infrastructure.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1390" height="880" viewBox="0 0 1390 880" role="img" font-family="Helvetica, Arial, sans-serif">
+<title>Siesta architecture</title>
+<desc>Users, the CLI and Kafka feed the Siesta process (FastAPI modules on a shared core), which runs Spark jobs that read and write tables through the abstract StorageManager (S3 by default) and writes result files to output/.</desc>
 <defs>
-  <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-    <path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-  </marker>
-  <style>
-    text { font-family: ui-sans-serif, system-ui, sans-serif; fill: #1a1a1a; }
-    .th  { font-size: 14px; font-weight: 500; }
-    .ts  { font-size: 12px; font-weight: 400; fill: #555; }
-
-    /* Entry / CLI boxes */
-    .box-gray rect  { fill: #f1efe8; stroke: #5f5e5a; }
-    .box-gray text  { fill: #2c2c2a; }
-    .box-gray .ts   { fill: #5f5e5a; }
-
-    /* Core + model rows */
-    .box-purple rect { fill: #eeedfe; stroke: #534ab7; }
-    .box-purple text { fill: #26215c; }
-    .box-purple .ts  { fill: #534ab7; }
-
-    /* Modules */
-    .box-teal rect  { fill: #e1f5ee; stroke: #0f6e56; }
-    .box-teal text  { fill: #04342c; }
-    .box-teal .ts   { fill: #0f6e56; }
-    .box-teal .inner rect { fill: #9fe1cb44; stroke: #0f6e5666; }
-
-    .box-coral rect  { fill: #faece7; stroke: #993c1d; }
-    .box-coral text  { fill: #4a1b0c; }
-    .box-coral .ts   { fill: #993c1d; }
-    .box-coral .inner rect { fill: #f0997b44; stroke: #993c1d66; }
-
-    .box-blue rect  { fill: #e6f1fb; stroke: #185fa5; }
-    .box-blue text  { fill: #042c53; }
-    .box-blue .ts   { fill: #185fa5; }
-    .box-blue .inner rect { fill: #85b7eb44; stroke: #185fa566; }
-
-    /* Storage */
-    .box-amber rect { fill: #faeeda; stroke: #854f0b; }
-    .box-amber text { fill: #412402; }
-    .box-amber .ts  { fill: #854f0b; }
-
-    /* Arrows */
-    line.arr { stroke: #888780; stroke-width: 1.2; fill: none; }
-    line.faint { stroke: #88878066; stroke-width: 0.8; fill: none; }
-  </style>
+<marker id="blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#6c8ebf"/></marker>
+<marker id="gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#555555"/></marker>
+<marker id="orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#d79b00"/></marker>
+<marker id="green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#82b366"/></marker>
+<marker id="yellow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#d6b656"/></marker>
 </defs>
+<rect width="1390" height="880" fill="#ffffff"/>
 
-<!-- ── Label: entry points ── -->
-<text class="ts" x="340" y="22" text-anchor="middle">entry points</text>
+<!-- Title -->
+<text x="20" y="34" font-size="20" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">Siesta architecture</tspan></text>
+<text x="20" y="56" font-size="12" text-anchor="start" fill="#555" xml:space="preserve">One Python process serves the API and drives Spark. Every index and mined constraint is a table in the storage backend, so later requests never re-read the raw log.</text>
 
-<!-- API mode -->
-<g class="box-gray">
-  <rect x="80" y="32" width="200" height="52" rx="8" stroke-width="0.5"/>
-  <text class="th" x="180" y="53" text-anchor="middle" dominant-baseline="central">API mode</text>
-  <text class="ts" x="180" y="70" text-anchor="middle" dominant-baseline="central">FastAPI · auto-routed endpoints</text>
-</g>
+<!-- Kafka (optional) -->
+<path d="M210 100 L1100 100 L1100 130" fill="none" stroke="#6c8ebf" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#blue)"/>
+<rect x="20" y="76" width="190" height="48" rx="6" fill="#f5f5f5" stroke="#666666" stroke-dasharray="5 4"/>
+<text x="115" y="96" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Kafka</tspan> (optional)</text>
+<text x="115" y="112" font-size="11" text-anchor="middle" xml:space="preserve">JSON event stream</text>
+<rect x="382.5" y="93" width="215" height="15" fill="#ffffff"/>
+<text x="490" y="104" font-size="11" text-anchor="middle" xml:space="preserve">streaming indexing: events from a topic</text>
 
-<!-- CLI mode -->
-<g class="box-gray">
-  <rect x="400" y="32" width="200" height="52" rx="8" stroke-width="0.5"/>
-  <text class="th" x="500" y="53" text-anchor="middle" dominant-baseline="central">CLI mode</text>
-  <text class="ts" x="500" y="70" text-anchor="middle" dominant-baseline="central">main.py · argparse dispatch</text>
-</g>
+<!-- Event logs -->
+<path d="M20 165 H210 V222 C165 206 115 244 20 226 Z" fill="#f5f5f5" stroke="#666666"/>
+<text x="115" y="188" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Event logs</tspan></text>
+<text x="115" y="205" font-size="11" text-anchor="middle" xml:space="preserve">CSV · XES · JSON</text>
+<path d="M115 232 L115 262" fill="none" stroke="#555555" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#gray)"/>
 
-<!-- Converge to core -->
-<line x1="180" y1="84" x2="180" y2="120" class="faint"/>
-<line x1="500" y1="84" x2="500" y2="120" class="faint"/>
-<line x1="180" y1="120" x2="340" y2="120" class="faint"/>
-<line x1="500" y1="120" x2="340" y2="120" class="faint"/>
-<line x1="340" y1="120" x2="340" y2="136" class="arr" marker-end="url(#arrow)"/>
+<!-- Users -->
+<g fill="#fff" stroke="#000" stroke-width="1.2"><circle cx="115" cy="274" r="8"/><path d="M115 282 V306 M99 290 H131 M115 306 L102 324 M115 306 L128 324" fill="none"/></g>
+<text x="115" y="344" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Users &amp; apps</tspan></text>
+<text x="115" y="360" font-size="11" text-anchor="middle" xml:space="preserve">curl · scripts · Streamlit UI</text>
+<path d="M140 300 L288 300" fill="none" stroke="#6c8ebf" stroke-width="2" marker-end="url(#blue)"/>
+<rect x="179.0" y="293" width="66" height="15" fill="#ffffff"/>
+<text x="212" y="304" font-size="11" text-anchor="middle" xml:space="preserve">HTTP :8000</text>
+<circle cx="250" cy="276" r="11" fill="#6c8ebf"/>
+<text x="250" y="280" font-size="12" text-anchor="middle" fill="#fff" xml:space="preserve"><tspan font-weight="bold">1</tspan></text>
 
-<!-- ── Label: core ── -->
-<text class="ts" x="340" y="130" text-anchor="middle">core</text>
+<!-- Siesta process -->
+<rect x="290" y="130" width="400" height="585" rx="8" fill="#dae8fc" stroke="#6c8ebf"/>
+<text x="490" y="154" font-size="15" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Siesta API</tspan> – FastAPI / uvicorn</text>
+<text x="490" y="172" font-size="11" text-anchor="middle" xml:space="preserve">also the Spark driver · modules are discovered at startup</text>
+<rect x="305" y="186" width="370" height="46" rx="3" fill="#ffffff" stroke="#6c8ebf"/>
+<text x="317" y="204" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">/indexing</tspan> – build or extend the indexes of a log</text>
+<text x="317" y="221" font-size="11" text-anchor="start" fill="#333" xml:space="preserve">run</text>
+<rect x="305" y="240" width="370" height="46" rx="3" fill="#ffffff" stroke="#6c8ebf"/>
+<text x="317" y="258" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">/querying</tspan> – search for patterns</text>
+<text x="317" y="275" font-size="11" text-anchor="start" fill="#333" xml:space="preserve">detection · statistics · exploration</text>
+<rect x="305" y="294" width="370" height="46" rx="3" fill="#ffffff" stroke="#6c8ebf"/>
+<text x="317" y="312" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">/mining</tspan> – discover Declare constraints</text>
+<text x="317" y="329" font-size="11" text-anchor="start" fill="#333" xml:space="preserve">run</text>
+<rect x="305" y="348" width="370" height="110" rx="3" fill="#ffffff" stroke="#6c8ebf"/>
+<text x="317" y="366" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">/analyser</tspan> – analyse, compare and model</text>
+<text x="317" y="383" font-size="11" text-anchor="start" fill="#333" xml:space="preserve">directly_follows · loop_detection · durations · bottlenecks</text>
+<text x="317" y="399" font-size="11" text-anchor="start" fill="#333" xml:space="preserve">attribute_deviations · temporal_deviations</text>
+<text x="317" y="415" font-size="11" text-anchor="start" fill="#333" xml:space="preserve">ngrams · rare_rules · targeted_rules</text>
+<text x="317" y="431" font-size="11" text-anchor="start" fill="#333" xml:space="preserve">dfg_model · bpmn · petri_net</text>
+<rect x="305" y="466" width="370" height="46" rx="3" fill="#ffffff" stroke="#6c8ebf"/>
+<text x="317" y="484" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">/manager</tspan> – administer logs, read-only SQL</text>
+<text x="317" y="501" font-size="11" text-anchor="start" fill="#333" xml:space="preserve">namespaces · log_metadata · tables · query · delete_*</text>
+<rect x="305" y="520" width="370" height="30" rx="3" fill="#ffffff" stroke="#6c8ebf"/>
+<text x="317" y="539.0" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">/docs</tspan>  Swagger UI  ·  /health</text>
 
-<!-- Core box -->
-<g class="box-purple">
-  <rect x="40" y="140" width="600" height="70" rx="10" stroke-width="0.5"/>
-  <text class="th" x="340" y="163" text-anchor="middle" dominant-baseline="central">siesta / core</text>
-  <text class="ts" x="340" y="182" text-anchor="middle" dominant-baseline="central">app.py · config.py · sparkManager · storageFactory · interfaces (SiestaModule, StorageManager)</text>
-</g>
+<!-- Core -->
+<rect x="305" y="566" width="370" height="134" rx="4" fill="#e1d5e7" stroke="#9673a6"/>
+<text x="490" y="586" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">siesta/core</tspan> – shared by every module</text>
+<rect x="315" y="596" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
+<text x="401" y="614" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">config</tspan></text>
+<text x="401" y="630" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">defaults + JSON file</text>
+<rect x="493" y="596" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
+<text x="579" y="614" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">module discovery</tspan></text>
+<text x="579" y="630" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">siesta/modules/*/main.py</text>
+<rect x="315" y="646" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
+<text x="401" y="664" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">sparkManager</tspan></text>
+<text x="401" y="680" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">one Spark session</text>
+<rect x="493" y="646" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
+<text x="579" y="664" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">storageFactory</tspan></text>
+<text x="579" y="680" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">picks the storage backend</text>
 
-<!-- Core -> modules -->
-<line x1="340" y1="210" x2="340" y2="256" class="arr" marker-end="url(#arrow)"/>
+<!-- CLI -->
+<rect x="20" y="605" width="190" height="56" rx="6" fill="#f5f5f5" stroke="#666666"/>
+<text x="115" y="628" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">CLI</tspan></text>
+<text x="115" y="646" font-size="11" text-anchor="middle" xml:space="preserve">main.py &lt;module&gt; …</text>
+<path d="M210 633 L303 633" fill="none" stroke="#555555" stroke-width="1.5" marker-end="url(#gray)"/>
+<rect x="213.0" y="626" width="74" height="15" fill="#ffffff"/>
+<text x="250" y="637" font-size="11" text-anchor="middle" xml:space="preserve">same modules</text>
 
-<!-- ── Label: feature modules ── -->
-<text class="ts" x="340" y="250" text-anchor="middle">feature modules</text>
+<!-- Configuration -->
+<rect x="290" y="806" width="400" height="52" rx="6" fill="#fff2cc" stroke="#d6b656"/>
+<text x="490" y="827" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Configuration</tspan></text>
+<text x="490" y="845" font-size="11" text-anchor="middle" xml:space="preserve">config/siesta.config.json · SPARK_* environment variables</text>
+<path d="M490 806 L490 702" fill="none" stroke="#d6b656" stroke-width="1.5" marker-end="url(#yellow)"/>
+<rect x="454.0" y="754" width="72" height="15" fill="#ffffff"/>
+<text x="490" y="765" font-size="11" text-anchor="middle" xml:space="preserve">read at start</text>
 
-<!-- Preprocess -->
-<g class="box-teal">
-  <rect x="40" y="260" width="178" height="160" rx="8" stroke-width="0.5"/>
-  <text class="th" x="129" y="283" text-anchor="middle" dominant-baseline="central">Preprocess</text>
-  <text class="ts" x="129" y="302" text-anchor="middle" dominant-baseline="central">batch · streaming (Kafka)</text>
-  <g class="inner">
-    <rect x="56" y="316" width="146" height="26" rx="5" stroke-width="0.5"/>
-    <text class="ts" x="129" y="329" text-anchor="middle" dominant-baseline="central">parsers · builders</text>
-    <rect x="56" y="348" width="146" height="26" rx="5" stroke-width="0.5"/>
-    <text class="ts" x="129" y="361" text-anchor="middle" dominant-baseline="central">sequence table</text>
-    <rect x="56" y="380" width="146" height="26" rx="5" stroke-width="0.5"/>
-    <text class="ts" x="129" y="393" text-anchor="middle" dominant-baseline="central">pairs / activity index</text>
-  </g>
-</g>
+<!-- Spark -->
+<rect x="820" y="130" width="550" height="290" rx="8" fill="#ffe6cc" stroke="#d79b00"/>
+<text x="1095" y="154" font-size="15" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Apache Spark</tspan> – parallel processing engine</text>
+<rect x="836" y="170" width="160" height="112" rx="3" fill="#ffffff" stroke="#d79b00"/>
+<text x="916" y="191" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Driver</tspan></text>
+<text x="916" y="209" font-size="11" text-anchor="middle" xml:space="preserve">SparkSession inside</text>
+<text x="916" y="224" font-size="11" text-anchor="middle" xml:space="preserve">the Siesta process</text>
+<text x="916" y="248" font-size="11" text-anchor="middle" fill="#555" xml:space="preserve">plans each job and</text>
+<text x="916" y="263" font-size="11" text-anchor="middle" fill="#555" xml:space="preserve">splits it into tasks</text>
+<rect x="1080" y="170" width="274" height="112" rx="3" fill="#ffffff" stroke="#d79b00"/>
+<text x="1217" y="191" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Executors</tspan> – run tasks in parallel</text>
+<rect x="1090" y="202" width="80" height="52" rx="3" fill="#ffe6cc" stroke="#d79b00"/>
+<text x="1130" y="218" font-size="10.5" text-anchor="middle" xml:space="preserve">Executor</text>
+<rect x="1102" y="226" width="16" height="16" rx="2" fill="#d79b00"/>
+<rect x="1122" y="226" width="16" height="16" rx="2" fill="#d79b00"/>
+<rect x="1142" y="226" width="16" height="16" rx="2" fill="#d79b00"/>
+<rect x="1177" y="202" width="80" height="52" rx="3" fill="#ffe6cc" stroke="#d79b00"/>
+<text x="1217" y="218" font-size="10.5" text-anchor="middle" xml:space="preserve">Executor</text>
+<rect x="1189" y="226" width="16" height="16" rx="2" fill="#d79b00"/>
+<rect x="1209" y="226" width="16" height="16" rx="2" fill="#d79b00"/>
+<rect x="1229" y="226" width="16" height="16" rx="2" fill="#d79b00"/>
+<rect x="1264" y="202" width="80" height="52" rx="3" fill="#ffe6cc" stroke="#d79b00"/>
+<text x="1304" y="218" font-size="10.5" text-anchor="middle" xml:space="preserve">Executor</text>
+<rect x="1276" y="226" width="16" height="16" rx="2" fill="#d79b00"/>
+<rect x="1296" y="226" width="16" height="16" rx="2" fill="#d79b00"/>
+<rect x="1316" y="226" width="16" height="16" rx="2" fill="#d79b00"/>
+<rect x="1140" y="263" width="10" height="10" rx="2" fill="#d79b00"/>
+<text x="1156" y="272" font-size="10.5" text-anchor="start" fill="#555" xml:space="preserve">= task on one data partition</text>
+<path d="M996 218 L1078 218" fill="none" stroke="#555555" stroke-width="1.5" marker-end="url(#gray)"/>
+<text x="1038" y="212" font-size="11" text-anchor="middle" xml:space="preserve">tasks</text>
+<path d="M1080 242 L998 242" fill="none" stroke="#555555" stroke-width="1.5" marker-end="url(#gray)"/>
+<text x="1038" y="257" font-size="11" text-anchor="middle" xml:space="preserve">results</text>
+<text x="836" y="303" font-size="11" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">Where executors run</tspan> (spark_master)</text>
+<rect x="836" y="310" width="252" height="40" rx="3" fill="#ffffff" stroke="#d79b00"/>
+<text x="962" y="327" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">local[*]</tspan> (default)</text>
+<text x="962" y="342" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">inside the Siesta process, all cores</text>
+<rect x="1102" y="310" width="252" height="40" rx="3" fill="#ffffff" stroke="#d79b00" stroke-dasharray="5 4"/>
+<text x="1228" y="327" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">spark://host:7077</tspan> (optional)</text>
+<text x="1228" y="342" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">standalone cluster: master + workers</text>
+<text x="836" y="371" font-size="11" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">What Siesta uses</tspan></text>
+<rect x="836" y="378" width="125" height="28" rx="3" fill="#ffffff" stroke="#d79b00"/>
+<text x="898.5" y="396" font-size="11" text-anchor="middle" xml:space="preserve">DataFrames · SQL</text>
+<rect x="967" y="378" width="125" height="28" rx="3" fill="#ffffff" stroke="#d79b00"/>
+<text x="1029.5" y="396" font-size="11" text-anchor="middle" xml:space="preserve">RDDs · Python UDFs</text>
+<rect x="1098" y="378" width="125" height="28" rx="3" fill="#ffffff" stroke="#d79b00"/>
+<text x="1160.5" y="396" font-size="11" text-anchor="middle" xml:space="preserve">Structured Streaming</text>
+<rect x="1229" y="378" width="125" height="28" rx="3" fill="#ffffff" stroke="#d79b00"/>
+<text x="1291.5" y="396" font-size="11" text-anchor="middle" xml:space="preserve">Delta Lake</text>
+<path d="M690 232 L818 232" fill="none" stroke="#555555" stroke-width="1.5" marker-end="url(#gray)"/>
+<rect x="724.0" y="225" width="60" height="15" fill="#ffffff"/>
+<text x="754" y="236" font-size="11" text-anchor="middle" xml:space="preserve">Spark jobs</text>
+<circle cx="754" cy="208" r="11" fill="#6c8ebf"/>
+<text x="754" y="212" font-size="12" text-anchor="middle" fill="#fff" xml:space="preserve"><tspan font-weight="bold">2</tspan></text>
 
-<!-- Mining -->
-<g class="box-coral">
-  <rect x="251" y="260" width="178" height="160" rx="8" stroke-width="0.5"/>
-  <text class="th" x="340" y="283" text-anchor="middle" dominant-baseline="central">Mining</text>
-  <text class="ts" x="340" y="302" text-anchor="middle" dominant-baseline="central">incremental constraint discovery</text>
-  <g class="inner">
-    <rect x="267" y="316" width="146" height="26" rx="5" stroke-width="0.5"/>
-    <text class="ts" x="340" y="329" text-anchor="middle" dominant-baseline="central">existential · positional</text>
-    <rect x="267" y="348" width="146" height="26" rx="5" stroke-width="0.5"/>
-    <text class="ts" x="340" y="361" text-anchor="middle" dominant-baseline="central">ordered · unordered</text>
-    <rect x="267" y="380" width="146" height="26" rx="5" stroke-width="0.5"/>
-    <text class="ts" x="340" y="393" text-anchor="middle" dominant-baseline="central">negations</text>
-  </g>
-</g>
+<!-- Storage abstraction -->
+<path d="M1095 422 L1095 470" fill="none" stroke="#d79b00" stroke-width="2.5" marker-end="url(#orange)" marker-start="url(#orange)"/>
+<rect x="1022.0" y="439" width="146" height="15" fill="#ffffff"/>
+<text x="1095" y="450" font-size="11" text-anchor="middle" xml:space="preserve">DataFrames · read / write</text>
+<circle cx="1190" cy="446" r="11" fill="#6c8ebf"/>
+<text x="1190" y="450" font-size="12" text-anchor="middle" fill="#fff" xml:space="preserve"><tspan font-weight="bold">3</tspan></text>
+<rect x="820" y="472" width="550" height="208" rx="8" fill="#f8cecc" stroke="#b85450"/>
+<text x="1095" y="501" font-size="15" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">StorageManager</tspan> – one interface for every backend</text>
+<rect x="836" y="518" width="518" height="150" rx="3" fill="#ffffff" stroke="#b85450"/>
+<text x="1095" y="536" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Tables of each log</tspan> – storage_namespace / log_name /</text>
+<path d="M852 549 v17 a120.0 5 0 0 0 240 0 v-17" fill="#f8cecc" stroke="#b85450"/><ellipse cx="972.0" cy="549" rx="120.0" ry="5" fill="#f8cecc" stroke="#b85450"/>
+<text x="972.0" y="563.5" font-size="12" text-anchor="middle" font-family="Courier New, Courier, monospace" xml:space="preserve">sequence_table</text>
+<path d="M1098 549 v17 a120.0 5 0 0 0 240 0 v-17" fill="#f8cecc" stroke="#b85450"/><ellipse cx="1218.0" cy="549" rx="120.0" ry="5" fill="#f8cecc" stroke="#b85450"/>
+<text x="1218.0" y="563.5" font-size="12" text-anchor="middle" font-family="Courier New, Courier, monospace" xml:space="preserve">activity_index</text>
+<path d="M852 579 v17 a120.0 5 0 0 0 240 0 v-17" fill="#f8cecc" stroke="#b85450"/><ellipse cx="972.0" cy="579" rx="120.0" ry="5" fill="#f8cecc" stroke="#b85450"/>
+<text x="972.0" y="593.5" font-size="12" text-anchor="middle" font-family="Courier New, Courier, monospace" xml:space="preserve">pairs_index</text>
+<path d="M1098 579 v17 a120.0 5 0 0 0 240 0 v-17" fill="#f8cecc" stroke="#b85450"/><ellipse cx="1218.0" cy="579" rx="120.0" ry="5" fill="#f8cecc" stroke="#b85450"/>
+<text x="1218.0" y="593.5" font-size="12" text-anchor="middle" font-family="Courier New, Courier, monospace" xml:space="preserve">count_table</text>
+<path d="M852 609 v17 a120.0 5 0 0 0 240 0 v-17" fill="#f8cecc" stroke="#b85450"/><ellipse cx="972.0" cy="609" rx="120.0" ry="5" fill="#f8cecc" stroke="#b85450"/>
+<text x="972.0" y="623.5" font-size="12" text-anchor="middle" font-family="Courier New, Courier, monospace" xml:space="preserve">metadata_table</text>
+<path d="M1098 609 v17 a120.0 5 0 0 0 240 0 v-17" fill="#f8cecc" stroke="#b85450"/><ellipse cx="1218.0" cy="609" rx="120.0" ry="5" fill="#f8cecc" stroke="#b85450"/>
+<text x="1218.0" y="623.5" font-size="12" text-anchor="middle" font-family="Courier New, Courier, monospace" xml:space="preserve">trace_metadata_table</text>
+<path d="M852 639 v17 a120.0 5 0 0 0 240 0 v-17" fill="#f8cecc" stroke="#b85450"/><ellipse cx="972.0" cy="639" rx="120.0" ry="5" fill="#f8cecc" stroke="#b85450"/>
+<text x="972.0" y="653.5" font-size="12" text-anchor="middle" font-family="Courier New, Courier, monospace" xml:space="preserve">last_checked_table</text>
+<path d="M1098 639 v17 a120.0 5 0 0 0 240 0 v-17" fill="#f8cecc" stroke="#b85450"/><ellipse cx="1218.0" cy="639" rx="120.0" ry="5" fill="#f8cecc" stroke="#b85450"/>
+<text x="1218.0" y="653.5" font-size="12" text-anchor="middle" font-family="Courier New, Courier, monospace" xml:space="preserve">declare_constraints</text>
+<path d="M690 600 L818 600" fill="none" stroke="#d79b00" stroke-width="1.5" marker-end="url(#orange)"/>
+<rect x="731.0" y="581" width="46" height="15" fill="#ffffff"/>
+<text x="754" y="592" font-size="11" text-anchor="middle" xml:space="preserve">uploads</text>
+<rect x="721.0" y="607" width="66" height="15" fill="#ffffff"/>
+<text x="754" y="618" font-size="11" text-anchor="middle" xml:space="preserve">list · delete</text>
 
-<!-- Query -->
-<g class="box-blue">
-  <rect x="462" y="260" width="178" height="160" rx="8" stroke-width="0.5"/>
-  <text class="th" x="551" y="283" text-anchor="middle" dominant-baseline="central">Query</text>
-  <text class="ts" x="551" y="302" text-anchor="middle" dominant-baseline="central">indexed log querying</text>
-  <g class="inner">
-    <rect x="478" y="316" width="146" height="26" rx="5" stroke-width="0.5"/>
-    <text class="ts" x="551" y="329" text-anchor="middle" dominant-baseline="central">statistics</text>
-    <rect x="478" y="348" width="146" height="26" rx="5" stroke-width="0.5"/>
-    <text class="ts" x="551" y="361" text-anchor="middle" dominant-baseline="central">detection (SEQ/CEP)</text>
-    <rect x="478" y="380" width="146" height="26" rx="5" stroke-width="0.5"/>
-    <text class="ts" x="551" y="393" text-anchor="middle" dominant-baseline="central">exploration</text>
-  </g>
-</g>
+<!-- Storage backends -->
+<path d="M952 720 V694" stroke="#b85450" stroke-width="1.5" stroke-dasharray="5 4"/><path d="M952 682 L945 694 H959 Z" fill="#fff" stroke="#b85450" stroke-width="1.5"/>
+<path d="M1238 720 V694" stroke="#b85450" stroke-width="1.5" stroke-dasharray="5 4"/><path d="M1238 682 L1231 694 H1245 Z" fill="#fff" stroke="#b85450" stroke-width="1.5"/>
+<text x="1095" y="704" font-size="11" text-anchor="middle" fill="#555" xml:space="preserve">implement</text>
+<rect x="820" y="720" width="264" height="64" rx="6" fill="#f8cecc" stroke="#b85450"/>
+<text x="978" y="739" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">S3Manager</tspan> (default)</text>
+<text x="978" y="756" font-size="11" text-anchor="middle" xml:space="preserve">Delta Lake and Parquet files in S3</text>
+<text x="978" y="772" font-size="11" text-anchor="middle" xml:space="preserve">object storage (MinIO, AWS S3, …)</text>
+<path d="M832 735 L838 772 C840 777 866 777 868 772 L874 735 Z" fill="#b85450"/><ellipse cx="853" cy="735" rx="21" ry="5" fill="#f8cecc" stroke="#b85450" stroke-width="1.5"/>
+<text x="853" y="762" font-size="15" text-anchor="middle" fill="#fff" xml:space="preserve"><tspan font-weight="bold">S3</tspan></text>
+<rect x="1106" y="720" width="264" height="64" rx="6" fill="#ffffff" stroke="#b85450" stroke-dasharray="5 4"/>
+<text x="1238" y="739" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Your backend</tspan></text>
+<text x="1238" y="756" font-size="11" text-anchor="middle" xml:space="preserve">extend StorageManager and</text>
+<text x="1238" y="772" font-size="11" text-anchor="middle" xml:space="preserve">register it in StorageManagerFactory</text>
 
-<!-- Modules -> model -->
-<line x1="129" y1="420" x2="129" y2="480" class="faint"/>
-<line x1="340" y1="420" x2="340" y2="480" class="arr" marker-end="url(#arrow)"/>
-<line x1="551" y1="420" x2="551" y2="480" class="faint"/>
+<!-- Output -->
+<rect x="820" y="806" width="550" height="52" rx="6" fill="#d5e8d4" stroke="#82b366"/>
+<text x="1095" y="827" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">output/</tspan> – result files on local disk</text>
+<text x="1095" y="845" font-size="11" text-anchor="middle" xml:space="preserve">CSV · JSON · BPMN · PNML · PNG · HTML</text>
+<path d="M690 690 L754 690 L754 832 L818 832" fill="none" stroke="#82b366" stroke-width="1.5" marker-end="url(#green)"/>
+<rect x="732.0" y="754" width="44" height="15" fill="#ffffff"/>
+<text x="754" y="765" font-size="11" text-anchor="middle" xml:space="preserve">results</text>
 
-<!-- ── Label: shared model ── -->
-<text class="ts" x="340" y="474" text-anchor="middle">shared model</text>
-
-<!-- Model box -->
-<g class="box-gray">
-  <rect x="40" y="484" width="600" height="52" rx="8" stroke-width="0.5"/>
-  <text class="th" x="340" y="503" text-anchor="middle" dominant-baseline="central">siesta / model</text>
-  <text class="ts" x="340" y="521" text-anchor="middle" dominant-baseline="central">DataModel · StorageModel · MiningModel · SystemModel · MetaData · configs</text>
-</g>
-
-<!-- Model -> storage interface -->
-<line x1="340" y1="536" x2="340" y2="580" class="arr" marker-end="url(#arrow)"/>
-<text class="ts" x="340" y="574" text-anchor="middle">storage abstraction</text>
-
-<!-- StorageManager interface -->
-<g class="box-amber">
-  <rect x="40" y="584" width="600" height="52" rx="8" stroke-width="0.5"/>
-  <text class="th" x="340" y="603" text-anchor="middle" dominant-baseline="central">StorageManager (interface)</text>
-  <text class="ts" x="340" y="621" text-anchor="middle" dominant-baseline="central">read/write: SequenceTable · PairsIndex · ActivityIndex · CountTable · Metadata · Constraints</text>
-</g>
-
-<!-- Interface -> implementation -->
-<line x1="340" y1="636" x2="340" y2="672" class="arr" marker-end="url(#arrow)"/>
-<text class="ts" x="340" y="666" text-anchor="middle">implementations</text>
-
-<!-- S3Manager -->
-<g class="box-amber">
-  <rect x="40" y="676" width="600" height="44" rx="8" stroke-width="0.5"/>
-  <text class="th" x="340" y="695" text-anchor="middle" dominant-baseline="central">S3Manager (MinIO / AWS S3)</text>
-  <text class="ts" x="340" y="713" text-anchor="middle" dominant-baseline="central">Delta Lake tables via PySpark · pluggable via StorageManagerFactory</text>
-</g>
-
-<!-- S3 -> infra -->
-<line x1="340" y1="720" x2="340" y2="758" class="arr" marker-end="url(#arrow)"/>
-<text class="ts" x="340" y="752" text-anchor="middle">infrastructure (docker-compose)</text>
-
-<!-- Infrastructure -->
-<g class="box-gray">
-  <rect x="40" y="762" width="600" height="44" rx="8" stroke-width="0.5"/>
-  <text class="th" x="340" y="781" text-anchor="middle" dominant-baseline="central">Spark cluster · MinIO · Kafka + Zookeeper · FastAPI container</text>
-  <text class="ts" x="340" y="799" text-anchor="middle" dominant-baseline="central">dockerbase/: Spark · Kafka · API images and entrypoints</text>
-</g>
+<!-- Legend -->
+<rect x="20" y="716" width="190" height="142" rx="3" fill="#ffffff" stroke="#666666"/>
+<text x="32" y="735" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">Legend</tspan></text>
+<path d="M32 752 L70 752" fill="none" stroke="#6c8ebf" stroke-width="1.5" marker-end="url(#blue)"/>
+<text x="80" y="756" font-size="11" text-anchor="start" xml:space="preserve">HTTP request</text>
+<path d="M32 768 L70 768" fill="none" stroke="#555555" stroke-width="1.5" marker-end="url(#gray)"/>
+<text x="80" y="772" font-size="11" text-anchor="start" xml:space="preserve">control</text>
+<path d="M32 784 L70 784" fill="none" stroke="#d79b00" stroke-width="1.5" marker-end="url(#orange)"/>
+<text x="80" y="788" font-size="11" text-anchor="start" xml:space="preserve">stored data</text>
+<path d="M32 800 L70 800" fill="none" stroke="#82b366" stroke-width="1.5" marker-end="url(#green)"/>
+<text x="80" y="804" font-size="11" text-anchor="start" xml:space="preserve">local files</text>
+<path d="M32 816 L70 816" fill="none" stroke="#6c8ebf" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#blue)"/>
+<text x="80" y="820" font-size="11" text-anchor="start" xml:space="preserve">optional</text>
+<circle cx="51" cy="840" r="11" fill="#6c8ebf"/>
+<text x="51" y="844" font-size="12" text-anchor="middle" fill="#fff" xml:space="preserve"><tspan font-weight="bold">1</tspan></text>
+<text x="80" y="844" font-size="11" text-anchor="start" xml:space="preserve">indexing, in order</text>
 </svg>
