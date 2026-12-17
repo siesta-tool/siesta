@@ -262,11 +262,9 @@ def extract_counts(pairs_index: DataFrame) -> DataFrame:
             min_duration, max_duration, sum_squared_duration
     """
 
-    # Timestamps are unix (milliseconds from the lookback arithmetic); convert to seconds
-    duration_col = ((col("target_timestamp") - col("source_timestamp")) / 1000).alias("duration")
-
+    # Timestamps are Unix seconds, so their difference is already in seconds
     count_table = (pairs_index
-        .withColumn("duration", (col("target_timestamp").cast("long") - col("source_timestamp").cast("long")) / 1000)
+        .withColumn("duration", col("target_timestamp").cast("long") - col("source_timestamp").cast("long"))
         .groupBy("source", "target")
         .agg(
             spark_sum("duration").alias("total_duration").cast("float"),

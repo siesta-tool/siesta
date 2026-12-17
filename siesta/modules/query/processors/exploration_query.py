@@ -6,8 +6,8 @@ from siesta.core.storageFactory import get_storage_manager
 from siesta.model.StorageModel import MetaData
 from pyspark.sql import DataFrame, functions as F
 from pyspark.sql.functions import col
-from siesta.modules.query.parse_seql import split_pattern_to_list
-from siesta.modules.query.processors.detection_query import detect
+from siesta.modules.query.parse_seql import extract_responded_pairs, extract_siesta_pairs, split_pattern_to_list
+from siesta.modules.query.processors.detection_query import build_exact_pair_predicate, detect
 
 import logging
 logger = logging.getLogger(__name__)
@@ -75,44 +75,60 @@ def accurate_exploration(config: Dict[str, Any], metadata: MetaData) -> DataFram
     return explore(pattern_suffix, config, metadata)
 
 
+def _max_matching_traces(pattern: str, count_table_df: DataFrame, trace_count: int) -> int:
+    """
+    Upper bound on the number of traces that match the pattern, from the count table only.
+
+    A trace matches an OR-branch only if it contains every required pair of that branch, so
+    the branch matches at most as many traces as its rarest required pair has completions.
+    """
+    required: Dict[int, set] = {branch_id: set() for branch_id in range(len(extract_siesta_pairs(pattern)))}
+    for pair in extract_responded_pairs(pattern):
+        if not (pair.source_quantifier.can_skip() or pair.target_quantifier.can_skip()):
+            required[pair.branch_id].add((pair.source.label, pair.target.label))
+
+    all_pairs = set().union(*required.values())
+    completions = {
+        (row["source"], row["target"]): row["total_completions"]
+        for row in count_table_df.filter(build_exact_pair_predicate(all_pairs)).collect()
+    }
+    # A branch without required pairs (e.g. a single activity) is not bounded by the table
+    bound = sum(
+        min((completions.get(pair, 0) for pair in pairs), default=trace_count)
+        for pairs in required.values()
+    )
+    return min(bound, trace_count)
+
+
 def fast_exploration(config: Dict[str, Any], metadata: MetaData) -> DataFrame:
     """
     Retrieves candidate target activities based on the last activity in the current pattern 
     and estimates their support using pre-aggregated counts.
 
+    The estimate is an upper bound: the real support, as computed by accurate_exploration,
+    is never higher.
+
     :param config: The current query configuration containing the pattern to explore.
     :param metadata: The metadata containing information about the event log, including trace count.
     :return: A DataFrame with candidate target activities and their estimated support values, sorted by support.
     """
-    spark = get_spark_session()
-    storage = get_storage_manager()
-
     # Extract the current pattern from the config
-    pattern_data = split_pattern_to_list(config.get("query", {}).get("alt_pattern", ""))
-    activities_pattern = list(map(lambda x: x.get("label"), pattern_data))
+    pattern = config.get("query", {}).get("pattern", "")
+    activities_pattern = [activity["label"] for activity in split_pattern_to_list(pattern)]
     pattern_suffix = activities_pattern[-1] if activities_pattern else ""
-    
-    count_table_df = storage.read_count_table(metadata)
-    
-    # Find an upper bound of the total times the given pattern has been completed,
-    # which is determined by the least frequent consecutive pair in the pattern 
-    upper_bound = float('inf')
-    
-    if len(activities_pattern) > 1:
-        consecutive_pairs_df = spark.createDataFrame(list(zip(activities_pattern, activities_pattern[1:])), ["source", "target"])
-        upper_bound = count_table_df \
-            .join(consecutive_pairs_df, on=["source", "target"], how="inner") \
-            .agg(F.min("total_completions").alias("upper_bound")) \
-            .collect()[0]["upper_bound"]
 
-    # Find candidate target activities that follow the last activity in the pattern 
-    # and calculate their support using the upper bound as a heuristic
-    propositions_df = count_table_df.filter(col("source") == pattern_suffix) \
-        .withColumn("support", F.min(col("total_completions"), F.lit(upper_bound))) \
-        .select(col("target").alias("next_activity"), "support") \
+    count_table_df = get_storage_manager().read_count_table(metadata)
+    trace_count = metadata.trace_count or 0
+    if trace_count > 0:
+        upper_bound = _max_matching_traces(pattern, count_table_df, trace_count)
+        support = F.least(col("total_completions"), F.lit(upper_bound)) / trace_count
+    else:
+        support = F.lit(0.0)
+
+    # Find candidate target activities that follow the last activity in the pattern
+    return count_table_df.filter(col("source") == pattern_suffix) \
+        .select(col("target").alias("next_activity"), support.alias("support")) \
         .sort(col("support"), ascending=False)
-    
-    return propositions_df
 
 
 def hybrid_exploration(config: Dict[str, Any], metadata: MetaData) -> DataFrame:

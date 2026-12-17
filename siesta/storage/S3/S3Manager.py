@@ -718,16 +718,26 @@ class S3Manager(StorageManager):
             return self.spark.createDataFrame([], schema=count_table_schema)
 
     def write_count_table(self, count_df:DataFrame, metadata:MetaData) -> None:
+        """
+        Add the statistics of newly indexed pairs to the Count table.
 
+        Args:
+            count_df: Statistics of the new pairs only, one row per (source, target)
+            metadata: MetaData object containing the metadata
+        """
         try:
-            count_df.write\
-                .format("delta")\
-                .partitionBy("source")\
-                .partitionBy("target") \
-                .mode("overwrite")\
-                .option("mergeSchema", "true")\
-                .save(metadata.count_table_path)
-        
+            DeltaTable.forPath(self.spark, metadata.count_table_path).alias("existing").merge(
+                count_df.alias("new"),
+                "existing.source = new.source AND existing.target = new.target"
+            ).whenMatchedUpdate(set={
+                "total_duration": "existing.total_duration + new.total_duration",
+                "total_completions": "existing.total_completions + new.total_completions",
+                "min_duration": "least(existing.min_duration, new.min_duration)",
+                "max_duration": "greatest(existing.max_duration, new.max_duration)",
+                "sum_squared_duration": "existing.sum_squared_duration + new.sum_squared_duration",
+            }).whenNotMatchedInsertAll() \
+             .execute()
+
         except Exception as e:
             logger.error(f"S3Manager: Error writing Count Table: {e}")
             raise

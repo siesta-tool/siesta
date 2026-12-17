@@ -194,7 +194,7 @@ class Querying(SiestaModule):
         - `log_name` *(str, default: `"example_log"`)* - name of the indexed log.
         - `storage_namespace` *(str, default: `"siesta"`)* - storage namespace.
         - `query.pattern` *(str)* - prefix pattern to continue from, e.g. `"A B"`.
-        - `query.explore_mode` *(str, default: `"accurate"`)* - `"accurate"` (full index scan), `"fast"` (count table only), or `"hybrid"` (fast pre-filter + accurate top-k).
+        - `query.explore_mode` *(str, default: `"accurate"`)* - `"accurate"` (full index scan), `"fast"` (count table only; support is an upper bound), or `"hybrid"` (fast pre-filter + accurate top-k).
         - `query.explore_k` *(int, default: `10`)* - number of candidates to evaluate accurately in `"hybrid"` mode (`0` = pure fast mode).
         - `support_threshold` *(float [0,1], default: `0.0`)* - minimum support fraction to include a continuation.
         """

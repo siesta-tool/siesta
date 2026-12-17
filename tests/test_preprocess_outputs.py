@@ -283,6 +283,13 @@ class TestCountTable:
             assert row.total_completions == pair_type_counts[key], \
                 f"Completions mismatch for {key}: {row.total_completions} != {pair_type_counts[key]}"
 
+    def test_durations_are_in_seconds(self, preprocessed):
+        """A->B occurs once, in t1, from 09:00 to 09:05."""
+        count_df = preprocessed["storage"].read_count_table(preprocessed["metadata"])
+        row = count_df.filter("source = 'A' AND target = 'B'").collect()[0]
+        assert (row.total_duration, row.min_duration, row.max_duration) == (300, 300, 300)
+        assert row.sum_squared_duration == 300 ** 2
+
     def test_duration_bounds(self, preprocessed):
         """min_duration <= max_duration and both >= 0 for every pair type."""
         count_df = preprocessed["storage"].read_count_table(preprocessed["metadata"])

@@ -287,8 +287,7 @@ class TestIncrLastChecked:
 
 
 # =====================================================
-#  Count Table - note: overwritten per batch, reflects
-#  only pairs generated in the latest batch.
+#  Count Table - accumulates the pairs of every batch.
 # =====================================================
 
 class TestIncrCountTable:
@@ -298,6 +297,27 @@ class TestIncrCountTable:
             preprocessed_incremental["metadata"]
         )
         assert ct.count() > 0
+
+    def test_statistics_cover_all_batches(self, preprocessed_incremental):
+        """Every row must equal the statistics of all pairs indexed so far. A->B, for
+        example, occurs in t1 (batch 1) and in t4 (batch 2)."""
+        durations = defaultdict(list)
+        for r in _read_pairs(preprocessed_incremental).collect():
+            durations[(r.source, r.target)].append(r.target_timestamp - r.source_timestamp)
+
+        ct = preprocessed_incremental["storage"].read_count_table(
+            preprocessed_incremental["metadata"]
+        )
+        actual = {
+            (r.source, r.target): (r.total_completions, r.total_duration, r.min_duration,
+                                   r.max_duration, r.sum_squared_duration)
+            for r in ct.collect()
+        }
+        assert actual == {
+            pair: (len(d), sum(d), min(d), max(d), sum(x * x for x in d))
+            for pair, d in durations.items()
+        }
+        assert actual[("A", "B")][0] == 2
 
     def test_duration_bounds(self, preprocessed_incremental):
         ct = preprocessed_incremental["storage"].read_count_table(

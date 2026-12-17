@@ -16,6 +16,7 @@ from siesta.core.storageFactory import get_storage_manager
 from siesta.model.StorageModel import MetaData
 from siesta.modules.index.main import Indexing
 from siesta.modules.query.processors.detection_query import process_detection_query
+from siesta.modules.query.processors.stats_query import process_stats_query
 
 KAFKA_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 NAMESPACE = "siesta-test"
@@ -56,6 +57,18 @@ def _wait_for_traces(log_name, expected, timeout=120):
         time.sleep(5)
 
 
+def _wait_for_completions(log_name, expected, timeout=60):
+    """Poll the A->C statistics, which are written just after the pairs that detection reads."""
+    metadata = MetaData(storage_namespace=NAMESPACE, log_name=log_name)
+    deadline = time.time() + timeout
+    while True:
+        response = process_stats_query({"query": {"pattern": "A C"}}, metadata)
+        completions = response.get("A,C", {}).get("total_completions")
+        if completions == expected or time.time() > deadline:
+            return completions
+        time.sleep(3)
+
+
 @pytest.fixture
 def start_stream(siesta_app):
     """Start streaming a new log from a topic, as POST /indexing/run does."""
@@ -81,11 +94,13 @@ def test_events_before_and_after_start_are_indexed(start_stream):
     _produce(topic, "before")
     assert start_stream(log_name, topic)["code"] == 200
     assert _wait_for_traces(log_name, {"before"})["total"] == 1
+    assert _wait_for_completions(log_name, 1) == 1
 
     _produce(topic, "after")
     response = _wait_for_traces(log_name, {"before", "after"})
     assert response["total"] == 2
     assert response["support"] == pytest.approx(1.0)
+    assert _wait_for_completions(log_name, 2) == 2
 
 
 def test_missing_topic_and_parallel_logs(start_stream):
