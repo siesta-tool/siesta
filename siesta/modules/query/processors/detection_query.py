@@ -18,7 +18,6 @@ pattern = ""
 
 def detect(pattern: str, config: Dict[str, Any], metadata: MetaData):
     storage = get_storage_manager()
-    support_threshold = config.get("support_threshold", 0.0)
 
     # lf optimizer
     # Keep the full list: RespondedPair equality ignores branch_id, so a set
@@ -127,7 +126,7 @@ def detect(pattern: str, config: Dict[str, Any], metadata: MetaData):
         real_positions = [int(events[i]["position"]) for i in positions]
         return (trace_id, real_positions)
     
-    return matches_df.groupByKey().map(validate_trace).filter(lambda result: len(result[1]) > support_threshold * metadata.trace_count if metadata.trace_count else 0).collect()
+    return matches_df.groupByKey().map(validate_trace).filter(lambda result: len(result[1]) > 0).collect()
 
 
 def build_exact_pair_predicate(pairs_2d: set[tuple[str, str]]):
@@ -187,8 +186,12 @@ def process_detection_query(config: Dict[str, Any], metadata: MetaData):
     start = time.time()
     result = detect(new_pattern, config, metadata)
     end = time.time()
-    
 
-    result = [{"trace_id": trace_id, "support": len(positions) / metadata.trace_count if metadata.trace_count else 0, "positions": positions} for trace_id, positions in result if len(positions) >= support_threshold]
+    # Support is a property of the pattern: the fraction of the log's traces that match it.
+    support = len(result) / metadata.trace_count if metadata.trace_count else 0.0
+    if support < support_threshold:
+        result = []
+
+    detected = [{"trace_id": trace_id, "support": support, "positions": positions} for trace_id, positions in result]
     logger.info(f"Parsing query took: {end - start}")
-    return {"code": 200, "total": len(result), "detected": result, "time": end - start}
+    return {"code": 200, "total": len(detected), "support": support, "detected": detected, "time": end - start}

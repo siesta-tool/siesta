@@ -1,8 +1,8 @@
 {
-  "log_name": "test_quick",
-  "log_path": "datasets/test_quick.csv",
+  "log_name": "groundtruth",
+  "log_path": "datasets/groundtruth.csv",
   "storage_namespace": "siesta",
-  "overwrite_data": false,
+  "clear_existing": false,
   "enable_streaming": false,
   "lookback":"30d",
   "kafka_topic": "example_log",
@@ -17,9 +17,9 @@
     "csv": {
       "activity": "activity",
       "trace_id": "trace_id",
-      "position": "position",
+      "position": null,
       "start_timestamp": "timestamp",
-      "attributes" : ["resource", "cost"]
+      "attributes" : ["*"]
     },
     "json": {
         "activity": "activity",

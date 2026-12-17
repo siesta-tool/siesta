@@ -25,7 +25,8 @@ class IndexConfig(BaseModel):
     storage_namespace: str = Field("siesta", description="Storage namespace / bucket prefix")
     clear_existing: bool = Field(False, description="Drop and rebuild the existing index")
     enable_streaming: bool = Field(False, description="Start a Kafka streaming collector instead of batch processing")
-    kafka_topic: str = Field("example_log", description="Kafka topic to consume in streaming mode")
+    kafka_topic: str = Field("example_log", description="Kafka topic to consume in streaming mode; created if missing")
+    kafka_starting_offsets: str = Field("earliest", description="Where a log's first streaming run starts: 'earliest' (events already in the topic are indexed too) or 'latest'. Later runs resume where the previous one stopped")
     lookback: str = Field("7d", description="Lookback window for incremental indexing, e.g. '7d', '30d'")
     field_mappings: dict = Field(default_factory=lambda: {
         "xes": {
@@ -122,7 +123,10 @@ class Indexing(SiestaModule):
         - `storage_namespace` *(str, default: `"siesta"`)* - storage namespace / bucket prefix.
         - `clear_existing` *(bool, default: `false`)* - drop and rebuild the existing index.
         - `enable_streaming` *(bool, default: `false`)* - start a Kafka streaming collector instead of batch processing.
-        - `kafka_topic` *(str, default: `"example_log"`)* - Kafka topic to consume in streaming mode.
+        - `kafka_topic` *(str, default: `"example_log"`)* - Kafka topic to consume in streaming mode; created if missing.
+        - `kafka_starting_offsets` *(str, default: `"earliest"`)* - where a log's first streaming run starts:
+          `"earliest"` also indexes the events already in the topic, `"latest"` only new ones. Later
+          runs resume where the previous one stopped.
         - `lookback` *(str, default: `"7d"`)* - lookback window for incremental indexing (e.g. `"7d"`, `"30d"`).
         - `field_mappings` *(object)* - per-format mapping of Event fields to source column names.
           Formats: `xes`, `csv`, `json`. Each value is a source column name (str), or a list of
@@ -139,12 +143,21 @@ class Indexing(SiestaModule):
         self.siesta_config = get_system_config()
         self.storage = get_storage_manager()
         self._load_index_config(json.loads(index_config))
-        self.storage.initialize_db(self.index_config)
 
         if log_file is None:
             if not self.index_config.get("enable_streaming", False):
                 return {"code": 400, "message": "Indexing: No log file uploaded for batch processing and streaming not enabled. Aborting."}
-            self.storage.initialize_streaming_collector(self.index_config)
+            if self._is_streaming():
+                return {"code": 400, "message": f"Indexing: Log '{self.index_config['log_name']}' is already being streamed."}
+
+        self.storage.initialize_db(self.index_config)
+
+        if log_file is None:
+            try:
+                self.storage.initialize_streaming_collector(self.index_config)
+            except ConnectionError as e:
+                logger.error(f"Indexing: {e}")
+                return {"code": 503, "message": f"Indexing: {e}"}
             self.begin_builders(caller="api")
             logger.info("Indexing: Streaming collector initialized.")
             return {"code": 200, "message": "Indexing: Streaming collector initialized."}
@@ -206,6 +219,17 @@ class Indexing(SiestaModule):
             logger.info("Awaiting streaming termination... Press Ctrl+C to stop.")
             get_spark_session().streams.awaitAnyTermination()
     
+
+    def _is_streaming(self) -> bool:
+        """Whether the configured log is being streamed. If only some of its queries are
+        still running (one failed), they are stopped so that the stream can be restarted."""
+        suffix = stream_name("", self.index_config["storage_namespace"], self.index_config["log_name"])
+        active = [q for q in get_spark_session().streams.active if q.name and q.name.endswith(suffix)]
+        if len(active) == 4:  # collector, sequence table, activity index, pairs tables
+            return True
+        for query in active:
+            query.stop()
+        return False
 
     def _load_index_config(self, config: Dict[str, Any]):
         self.index_config = DEFAULT_INDEX_CONFIG.copy()

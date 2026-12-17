@@ -150,13 +150,14 @@ class Querying(SiestaModule):
         """Retrieve all traces that satisfy a temporal or positional pattern.
 
         Evaluates the pattern against the sequence index and returns matching
-        trace IDs together with the matched positions and an overall support fraction.
+        trace IDs together with the matched positions and the pattern's support, i.e.
+        the fraction of the log's traces that match it.
 
         **Request body (`QueryConfig`):**
         - `log_name` *(str, default: `"example_log"`)* - name of the indexed log.
         - `storage_namespace` *(str, default: `"siesta"`)* - storage namespace.
         - `query.pattern` *(str)* - pattern to detect, e.g. `"A B* C"` or `"A[pos=?1]+ B[pos=?1+5]"`.
-        - `support_threshold` *(float [0,1], default: `0.0`)* - minimum per-trace support to include a match.
+        - `support_threshold` *(float [0,1], default: `0.0`)* - minimum support of the pattern; below it, no traces are returned.
         """
         self.siesta_config = get_system_config()
         self.storage = get_storage_manager()

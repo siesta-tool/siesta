@@ -122,6 +122,36 @@ curl -X POST http://localhost:8000/indexing/run \
 To add events later, post a file that contains only the new ones, with the same `log_name`.
 Posting the same events again stores them twice; to start over, add `"clear_existing": true`.
 
+<details>
+<summary><b>Index a Kafka stream instead of a file</b></summary>
+
+Docker Compose includes a broker, which is not started by default:
+
+```bash
+docker compose up -d --build kafka
+```
+
+Start streaming by posting a configuration without a file. Events are JSON objects, one per message:
+
+```bash
+curl -X POST http://localhost:8000/indexing/run -F 'index_config={
+  "log_name": "orders_stream",
+  "enable_streaming": true,
+  "kafka_topic": "orders",
+  "field_mappings": {"json": {"trace_id": "order_id", "activity": "event", "start_timestamp": "time"}}
+}'
+
+echo '{"order_id": "o1", "event": "placed", "time": "2025-01-01T09:00:00"}
+{"order_id": "o1", "event": "paid", "time": "2025-01-01T09:05:00"}' |
+  docker compose exec -T kafka kafka-console-producer.sh --bootstrap-server kafka:9093 --topic orders
+```
+
+Events can be queried after about half a minute. The first run also indexes the events already in
+the topic (`"kafka_starting_offsets": "latest"` skips them); later runs resume where the last one
+stopped. Containers reach the broker at `kafka:9093`, programs on the host at `localhost:9092`.
+
+</details>
+
 ### 2. Query a pattern
 
 Which orders were paid and then shipped without being packed in between?
@@ -135,8 +165,11 @@ curl -X POST http://localhost:8000/querying/detection \
 The answer is `o1`, with the positions of the matching events (counted from 0):
 
 ```json
-{"code": 200, "total": 1, "detected": [{"trace_id": "o1", "positions": [1, 2], "...": "..."}]}
+{"code": 200, "total": 1, "support": 0.33, "detected": [{"trace_id": "o1", "positions": [1, 2], "...": "..."}]}
 ```
+
+`support` is the fraction of traces that match, here 1 of 3. With `"support_threshold": 0.5`, this
+pattern would return no traces.
 
 | Pattern | Matches traces where |
 |---|---|
@@ -306,7 +339,34 @@ python main.py <module> --config config/siesta.config.json <module option> <file
 | `analyser` | `--analyser_config` | [config/analyser.config.json](config/analyser.config.json) |
 
 The files take the same keys as the API requests, plus `log_path` for `indexer` and `method` for
-`executor` and `analyser`. Set `log_name` and `log_path` in the samples to your own log first.
+`executor` and `analyser`. The samples use the bundled log
+[datasets/groundtruth.csv](datasets/groundtruth.csv): run `indexer` once, then the others in any
+order. For your own log, change `log_name` in each file, and `log_path` and `field_mappings` in
+the index configuration.
+
+### Run the tests
+
+The tests run Spark inside the test process, so they need the Python environment from
+[Set up](#set-up), plus MinIO on `localhost:9000`. From the repository root:
+
+```bash
+docker compose up -d minio
+python tests/install_dependencies.py
+python -m pytest tests
+```
+
+A full run takes a few minutes. Without MinIO, the tests that need storage are skipped. The Kafka
+streaming tests are skipped unless a broker runs on `localhost:9092`; to include them, start it
+first with `docker compose up -d --build kafka`.
+
+To run one file or the tests that match a name:
+
+```bash
+python -m pytest tests/test_query_detection.py
+python -m pytest tests -k support
+```
+
+The tests write only to the `siesta-test` bucket and clear their own logs at the start of each run.
 
 ### Project layout
 

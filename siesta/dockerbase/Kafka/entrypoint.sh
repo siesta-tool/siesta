@@ -1,17 +1,17 @@
 #!/bin/bash
-sleep 5  # Give Kafka a moment to initialize before we check its status
-
 set -e
 
-# Detect Host IP (Docker Gateway) dynamically
-# This ensures that the advertised listener matches the bridge IP that 
-# Spark executors (in containers) use to reach the host/kafka.
-HOST_IP=$(ip route show | awk '/default/ {print $3}')
-if [ -z "$HOST_IP" ]; then
-    echo "Warning: Could not detect host IP, falling back to 172.17.0.1"
-    HOST_IP="172.17.0.1"
-fi
-echo "Detected Host IP: $HOST_IP"
+# Kafka exits if ZooKeeper does not answer within its connection timeout, so wait for it first.
+ZOOKEEPER=${KAFKA_ZOOKEEPER_CONNECT%%[,/]*}
+echo "Waiting for ZooKeeper at $ZOOKEEPER..."
+until timeout 2 bash -c "</dev/tcp/${ZOOKEEPER%:*}/${ZOOKEEPER##*:}" 2>/dev/null; do
+    sleep 2
+done
+
+# Address advertised to clients outside the Docker network: the default Docker bridge,
+# which siesta/core/sparkManager.py also uses. Set HOST_IP to override it.
+HOST_IP=${HOST_IP:-172.17.0.1}
+echo "Host IP: $HOST_IP"
 
 # Replace placeholder in KAFKA_ADVERTISED_LISTENERS
 if [[ "$KAFKA_ADVERTISED_LISTENERS" == *"ADVERTISED_HOST_IP"* ]]; then
@@ -27,6 +27,10 @@ KAFKA_PID=$!
 echo "Waiting for Kafka to be ready..."
 RETRIES=30
 until kafka-topics.sh --bootstrap-server localhost:9093 --list &>/dev/null || [ $RETRIES -eq 0 ]; do
+    if ! kill -0 $KAFKA_PID 2>/dev/null; then
+        echo "ERROR: Kafka exited during startup"
+        exit 1
+    fi
     echo "Waiting for Kafka... ($RETRIES retries left)"
     sleep 3
     RETRIES=$((RETRIES - 1))

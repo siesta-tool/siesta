@@ -1,0 +1,110 @@
+"""
+Integration test for Kafka streaming: events go through a topic into the index tables.
+
+Requires MinIO at localhost:9000 and Kafka at localhost:9092 (set KAFKA_BOOTSTRAP_SERVERS
+to use another broker); skipped if Kafka is not running.
+"""
+import json
+import os
+import socket
+import time
+import uuid
+
+import pytest
+
+from siesta.core.storageFactory import get_storage_manager
+from siesta.model.StorageModel import MetaData
+from siesta.modules.index.main import Indexing
+from siesta.modules.query.processors.detection_query import process_detection_query
+
+KAFKA_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+NAMESPACE = "siesta-test"
+
+
+def _kafka_reachable():
+    host, port = KAFKA_SERVERS.split(",")[0].rsplit(":", 1)
+    try:
+        with socket.create_connection((host, int(port)), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+pytestmark = pytest.mark.skipif(not _kafka_reachable(), reason=f"Kafka is not running at {KAFKA_SERVERS}")
+
+
+def _produce(topic, trace_id):
+    from confluent_kafka import Producer
+
+    producer = Producer({"bootstrap.servers": KAFKA_SERVERS})
+    for activity, minute in (("A", 0), ("B", 5), ("C", 10)):
+        event = {"caseID": trace_id, "activity": activity, "Timestamp": f"2025-01-01T09:{minute:02d}:00"}
+        producer.produce(topic, json.dumps(event), key=trace_id)
+    assert producer.flush(20) == 0, "events were not delivered to Kafka"
+
+
+def _wait_for_traces(log_name, expected, timeout=120):
+    """Poll detection until the expected traces are found; return the last response."""
+    deadline = time.time() + timeout
+    while True:
+        metadata = get_storage_manager().read_metadata_table(
+            MetaData(storage_namespace=NAMESPACE, log_name=log_name)
+        )
+        response = process_detection_query({"query": {"pattern": "A C"}}, metadata)
+        if {d["trace_id"] for d in response["detected"]} == expected or time.time() > deadline:
+            return response
+        time.sleep(5)
+
+
+@pytest.fixture
+def start_stream(siesta_app):
+    """Start streaming a new log from a topic, as POST /indexing/run does."""
+    from siesta.core.sparkManager import get_spark_session
+
+    siesta_app.config["kafka_bootstrap_servers"] = KAFKA_SERVERS
+
+    def start(log_name, topic):
+        return Indexing().api_run(json.dumps({
+            "log_name": log_name, "storage_namespace": NAMESPACE, "clear_existing": True,
+            "enable_streaming": True, "kafka_topic": topic,
+        }))
+
+    yield start
+    for query in get_spark_session().streams.active:
+        query.stop()
+
+
+def test_events_before_and_after_start_are_indexed(start_stream):
+    run = uuid.uuid4().hex[:8]
+    log_name, topic = f"test_stream_{run}", f"test-stream-{run}"
+
+    _produce(topic, "before")
+    assert start_stream(log_name, topic)["code"] == 200
+    assert _wait_for_traces(log_name, {"before"})["total"] == 1
+
+    _produce(topic, "after")
+    response = _wait_for_traces(log_name, {"before", "after"})
+    assert response["total"] == 2
+    assert response["support"] == pytest.approx(1.0)
+
+
+def test_missing_topic_and_parallel_logs(start_stream):
+    """A missing topic is created, two logs stream at once, and a running log is not started twice."""
+    run = uuid.uuid4().hex[:8]
+    logs = {f"test_stream_{n}_{run}": f"test-stream-{n}-{run}" for n in (1, 2)}
+
+    for log_name, topic in logs.items():
+        assert start_stream(log_name, topic)["code"] == 200
+    assert start_stream(*next(iter(logs.items())))["code"] == 400
+
+    for log_name, topic in logs.items():
+        _produce(topic, log_name)
+    for log_name in logs:
+        assert _wait_for_traces(log_name, {log_name})["total"] == 1
+
+
+def test_unreachable_broker_is_reported(siesta_app, start_stream):
+    siesta_app.config["kafka_bootstrap_servers"] = "localhost:1"
+    response = start_stream("test_stream_unreachable", "any")
+    assert response["code"] == 503
+    assert "localhost:1" in response["message"]

@@ -62,6 +62,8 @@ def process_events_batch(preprocess_config: Dict, batch_df, batch_id=None, metad
     except Exception as e:
         batch_info = f"batch {batch_id}" if batch_id is not None else "batch"
         logger.error(f"Error processing {batch_info}: {e}")
+        # Let the streaming query fail: returning would commit the batch and lose its events.
+        raise
 
 
 

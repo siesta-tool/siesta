@@ -15,6 +15,7 @@ from siesta.model.DataModel import Event, EventConfig, Last_Checked_table_schema
 from siesta.core.config import get_system_config
 import siesta.core.sparkManager as SparkManager
 from delta.tables import DeltaTable
+from py4j.protocol import Py4JJavaError
 
 import logging
 logger = logging.getLogger(__name__)
@@ -244,6 +245,38 @@ class S3Manager(StorageManager):
             logger.info(f"Using local Kafka address: {kafka_servers}")
         return kafka_servers
 
+    def _ensure_kafka_topic(self, kafka_servers: str, topic: str) -> None:
+        """
+        Check that the brokers answer and create the topic if it does not exist.
+
+        Spark connects in the background: without this check, an unreachable broker or a
+        missing topic leaves a stream that looks started but never receives an event.
+        """
+        jvm = self.spark._jvm
+        props = jvm.java.util.Properties()
+        props.setProperty("bootstrap.servers", kafka_servers)
+        props.setProperty("request.timeout.ms", "10000")
+        props.setProperty("default.api.timeout.ms", "20000")
+        admin = None
+        try:
+            admin = jvm.org.apache.kafka.clients.admin.AdminClient.create(props)
+            if not admin.listTopics().names().get().contains(topic):
+                empty = jvm.java.util.Optional.empty
+                new_topic = jvm.org.apache.kafka.clients.admin.NewTopic(topic, empty(), empty())
+                admin.createTopics([new_topic]).all().get()
+                logger.info(f"Created Kafka topic '{topic}'.")
+        except Py4JJavaError as e:
+            if "TopicExistsException" in str(e.java_exception):
+                return  # created by someone else in the meantime
+            raise ConnectionError(
+                f"Cannot use topic '{topic}' on Kafka at {kafka_servers}: {e.java_exception}. "
+                "Check kafka_bootstrap_servers and that the address the broker advertises is reachable from here."
+            ) from e
+        finally:
+            if admin is not None:
+                admin.close()
+
+
     def initialize_streaming_collector(self, preprocess_config: Dict[str, Any] = {}) -> StreamingQuery | None:
         """
         Set up streaming from Kafka to S3 if enabled in configuration.
@@ -259,13 +292,19 @@ class S3Manager(StorageManager):
         schema = EventConfig.from_preprocess_config(preprocess_config, "json").get_source_schema()
         
         kafka_servers = self._resolve_kafka_servers()
+        topic = preprocess_config.get("kafka_topic", "default_log")
+        self._ensure_kafka_topic(kafka_servers, topic)
+
+        namespace = preprocess_config.get("storage_namespace", "siesta")
+        log_name = preprocess_config.get("log_name", "default_log")
 
         # Read streaming data from Kafka
         raw_events_streaming_df = (self.spark.readStream
             .format("kafka")
             .option("kafka.bootstrap.servers", kafka_servers)
-            .option("subscribe", preprocess_config.get("kafka_topic", "default_log"))
-            .option("startingOffsets", "latest")
+            .option("subscribe", topic)
+            # Only for the first run of a log; later runs resume from the checkpoint
+            .option("startingOffsets", preprocess_config.get("kafka_starting_offsets", "earliest"))
             .option("failOnDataLoss", "false")
             .load())
 
@@ -277,14 +316,15 @@ class S3Manager(StorageManager):
         # Store parsed events as JSON lines by 1-min triggering to bundle rows into file
         streaming_query = (parsed_events_df
             .writeStream
+            .queryName(f"collect_raw_events:{namespace}/{log_name}")
             .format("json")
             .option("path", self.get_steaming_collector_path(preprocess_config))
-            .option("checkpointLocation", f"s3a://{self.config.get('storage_namespace', 'siesta')}/{preprocess_config.get('log_name', 'default_log')}/{self.config.get('checkpoint_dir', 'checkpoints')}/")
+            .option("checkpointLocation", f"s3a://{namespace}/{log_name}/{self.config.get('checkpoint_dir', 'checkpoints')}/")
             .outputMode("append")
             .trigger(processingTime='10 seconds')
             .start())
 
-        logger.info(f"Started streaming query from Kafka topic '{preprocess_config.get('kafka_topic', 'default_log')}' to S3.")
+        logger.info(f"Started streaming query from Kafka topic '{topic}' to S3.")
         return streaming_query
     
     def get_steaming_collector_path(self, preprocess_config: Dict[str, Any]) -> str:
@@ -430,7 +470,8 @@ class S3Manager(StorageManager):
             metadata.pair_count = new_pairs.count()
             logger.info(f"Wrote new pairs to {metadata.pairs_index_path}")
         except Exception as e:
-            logger.info(f"Error writing IndexTable: {e}")
+            logger.error(f"Error writing IndexTable: {e}")
+            raise
     
     ###########################################
     ########## MetaData Table Methods #########
@@ -631,15 +672,20 @@ class S3Manager(StorageManager):
             metadata: MetaData object containing the metadata
         """
         try:
-            
-            last_checked.write \
-                .format("delta") \
-                .mode("overwrite") \
-                .option("mergeSchema", "true") \
-                .save(metadata.last_checked_table_path)
+            # Merge instead of overwriting: the batch only covers the traces it touched, and
+            # without its entry a pair would be extracted again the next time its trace grows.
+            DeltaTable.forPath(self.spark, metadata.last_checked_table_path).alias("existing").merge(
+                last_checked.alias("new"),
+                "existing.trace_id = new.trace_id "
+                "AND existing.source = new.source "
+                "AND existing.target = new.target"
+            ).whenMatchedUpdateAll() \
+             .whenNotMatchedInsertAll() \
+             .execute()
             logger.info(f"Wrote last checked data to {metadata.last_checked_table_path}")
         except Exception as e:
-            logger.info(f"Error writing LastCheckedTable: {e}")
+            logger.error(f"Error writing LastCheckedTable: {e}")
+            raise
     
         
     def read_last_checked_table(self, metadata: MetaData) -> DataFrame:
@@ -683,7 +729,8 @@ class S3Manager(StorageManager):
                 .save(metadata.count_table_path)
         
         except Exception as e:
-            logger.info(f"S3Manager: Error writing Count Table: {e}")
+            logger.error(f"S3Manager: Error writing Count Table: {e}")
+            raise
 
     def list_namespaces(self) -> list[str]:
         """

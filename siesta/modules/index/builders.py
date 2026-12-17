@@ -17,6 +17,12 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def stream_name(step: str, storage_namespace: str, log_name: str) -> str:
+    """Name of a log's streaming query. Spark requires active query names to be unique,
+    so the log is part of the name and several logs can be streamed at the same time."""
+    return f"{step}:{storage_namespace}/{log_name}"
+
+
 def _log_ttq_batch(index_config: Dict, micro_batch_df: DataFrame, batch_id: int, commit_time: float) -> None:
     """Time-to-Queryable instrumentation (experiment-only, off by default).
 
@@ -111,7 +117,7 @@ def build_sequence_table(index_config: Dict, metadata: MetaData) -> DataFrame | 
             process_events_batch(index_config, batch_df, batch_id, metadata)
 
         write_seq_job = (event_stream_agg.writeStream
-            .queryName("build_sequence_table")
+            .queryName(stream_name("build_sequence_table", metadata.storage_namespace, metadata.log_name))
             .foreachBatch(process_microbatch)
             .outputMode("append")
             .option("checkpointLocation", storage.get_checkpoint_location(metadata, "sequence_table"))
@@ -145,7 +151,7 @@ def build_activity_index(metadata: MetaData, events_df: DataFrame | StreamingQue
 
 
         write_activity_index_job = (sequence_table_df.writeStream
-            .queryName("build_activity_index")
+            .queryName(stream_name("build_activity_index", metadata.storage_namespace, metadata.log_name))
             .foreachBatch(process_microbatch)
             .outputMode("append")
             .option("checkpointLocation", storage.get_checkpoint_location(metadata, "activity_index"))
@@ -283,6 +289,9 @@ def build_last_checked_index_and_count_streamed(index_config: Dict, metadata: Me
         # Write all three tables that depend on pairs here,
         # since pairs_df only lives inside this foreachBatch scope.
         storage.write_last_checked_table(last_checked_df, metadata)
+        # Publish the new trace count before the pairs: queries running meanwhile divide by it,
+        # and a stale count would give a support above 1.
+        storage.write_metadata_table(metadata)
         storage.write_pairs_index(new_pairs=pairs_df, metadata=metadata)
 
         count_df = extract_counts(pairs_df)
@@ -303,7 +312,7 @@ def build_last_checked_index_and_count_streamed(index_config: Dict, metadata: Me
 
     job = (
         sequence_stream_df.writeStream
-        .queryName("build_pairs_tables")   # renamed: reflects wider responsibility
+        .queryName(stream_name("build_pairs_tables", metadata.storage_namespace, metadata.log_name))
         .foreachBatch(process_batch)
         .option("checkpointLocation", storage.get_checkpoint_location(metadata, "last_checked"))
         .start()

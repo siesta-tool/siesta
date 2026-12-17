@@ -320,3 +320,42 @@ class TestIncrCountTable:
             .count()
         )
         assert dups == 0
+
+
+# =====================================================
+#  A trace extended after a batch that did not touch it
+# =====================================================
+
+class TestTraceSkippedByABatch:
+
+    BATCHES = [
+        "t1,A,2025-01-01T09:00:00\nt1,B,2025-01-01T09:05:00\n",
+        "t2,A,2025-01-01T10:00:00\nt2,B,2025-01-01T10:05:00\n",
+        "t1,C,2025-01-01T11:00:00\n",
+    ]
+
+    def test_pairs_are_not_duplicated(self, siesta_app, tmp_path):
+        """t1 gets events in batches 1 and 3: batch 3 must add only the pairs that end in C."""
+        from siesta.core.storageFactory import get_storage_manager
+        from siesta.model.StorageModel import MetaData
+        from siesta.modules.index.main import Indexing
+
+        log = {"log_name": "test_preprocess_skipped", "storage_namespace": "siesta-test"}
+        for i, rows in enumerate(self.BATCHES):
+            path = tmp_path / f"batch{i}.csv"
+            path.write_text("trace_id,activity,timestamp\n" + rows)
+            indexer = Indexing()
+            indexer.storage = get_storage_manager()
+            indexer._load_index_config({
+                **log, "log_path": str(path), "clear_existing": i == 0,
+                "field_mappings": {"csv": {
+                    "trace_id": "trace_id", "activity": "activity", "start_timestamp": "timestamp",
+                }},
+            })
+            indexer.storage.initialize_db(indexer.index_config)
+            indexer.begin_builders()
+
+        pairs = get_storage_manager().read_pairs_index(MetaData(**log)).collect()
+        assert sorted((r.trace_id, r.source, r.target) for r in pairs) == [
+            ("t1", "A", "B"), ("t1", "A", "C"), ("t1", "B", "C"), ("t2", "A", "B"),
+        ]

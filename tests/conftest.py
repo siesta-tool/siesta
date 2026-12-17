@@ -24,59 +24,6 @@ def _minio_reachable(host="localhost", port=9000, timeout=2):
         return False
 
 
-def _force_clean_tables(log_name: str, namespace: str):
-    """Physically delete and recreate all Delta tables for a log.
-
-    When ``overwrite_data=True`` deletes S3 objects via boto3, Spark's
-    in-process Delta log cache may still hold stale metadata from a prior
-    pytest session.  This function clears the Delta cache, physically
-    removes the directories via Hadoop FS, and recreates empty tables
-    to guarantee a truly clean starting state.
-    """
-    from siesta.core.sparkManager import get_spark_session
-    from siesta.model.StorageModel import MetaData
-    from siesta.model.DataModel import (
-        Event, EventPair, Last_Checked_table_schema,
-        Trace_metadata_table_schema, count_table_schema,
-    )
-
-    spark = get_spark_session()
-    md = MetaData(storage_namespace=namespace, log_name=log_name, storage_type="s3")
-
-    # Clear Delta's internal transaction-log cache
-    try:
-        spark._jvm.org.apache.spark.sql.delta.DeltaLog.clearCache()
-    except Exception:
-        pass
-
-    jvm = spark.sparkContext._jvm
-    hadoop_conf = spark.sparkContext._jsc.hadoopConfiguration()
-
-    tables = [
-        (Event.get_schema(), md.sequence_table_path, None),
-        (Trace_metadata_table_schema, md.trace_metadata_table_path, None),
-        (Last_Checked_table_schema, md.last_checked_table_path, None),
-        (EventPair.get_schema(), md.pairs_index_path, ("source", "target")),
-        (count_table_schema, md.count_table_path, ("source",)),
-    ]
-    for schema, path, parts in tables:
-        # Physically delete via Hadoop FileSystem API
-        try:
-            fs_path = jvm.org.apache.hadoop.fs.Path(path)
-            fs = fs_path.getFileSystem(hadoop_conf)
-            if fs.exists(fs_path):
-                fs.delete(fs_path, True)
-        except Exception:
-            pass
-
-        # Recreate empty Delta table
-        writer = (spark.createDataFrame([], schema=schema)
-                  .write.format("delta").mode("overwrite"))
-        if parts:
-            writer = writer.partitionBy(*parts)
-        writer.option("overwriteSchema", "true").save(path)
-
-
 @pytest.fixture(scope="session")
 def siesta_app():
     """Initialize Siesta framework with local Spark for testing."""
@@ -110,7 +57,7 @@ def preprocess_config():
         "log_name": TEST_LOG_NAME,
         "log_path": csv_path,
         "storage_namespace": TEST_NAMESPACE,
-        "overwrite_data": True,
+        "clear_existing": True,
         "enable_streaming": False,
         "lookback": "7d",
         "field_mappings": {
@@ -141,7 +88,6 @@ def preprocessed(siesta_app, preprocess_config):
     preprocessor.storage = storage
     preprocessor._load_index_config(preprocess_config)
     preprocessor.storage.initialize_db(preprocessor.index_config)
-    _force_clean_tables(TEST_LOG_NAME, TEST_NAMESPACE)
     preprocessor.begin_builders(caller="cli")
 
     metadata = MetaData(
@@ -192,18 +138,17 @@ def preprocessed_incremental(siesta_app):
     }
 
     # --- Batch 1 (clean slate) ---
-    b1_config = {**base_config, "overwrite_data": True,
+    b1_config = {**base_config, "clear_existing": True,
                  "log_path": os.path.join(datasets_dir, "test_preprocess.csv")}
     p1 = Indexing()
     p1.siesta_config = siesta_app.config
     p1.storage = storage
     p1._load_index_config(b1_config)
     p1.storage.initialize_db(p1.index_config)
-    _force_clean_tables(INCR_LOG_NAME, TEST_NAMESPACE)
     p1.begin_builders(caller="cli")
 
     # --- Batch 2 (incremental) ---
-    b2_config = {**base_config, "overwrite_data": False,
+    b2_config = {**base_config, "clear_existing": False,
                  "log_path": os.path.join(datasets_dir, "test_preprocess_batch2.csv")}
     p2 = Indexing()
     p2.siesta_config = siesta_app.config
@@ -248,7 +193,7 @@ def query_preprocessed(siesta_app):
         "log_name": QUERY_LOG_NAME,
         "log_path": csv_path,
         "storage_namespace": TEST_NAMESPACE,
-        "overwrite_data": True,
+        "clear_existing": True,
         "enable_streaming": False,
         "lookback": "7d",
         "field_mappings": {
@@ -270,7 +215,6 @@ def query_preprocessed(siesta_app):
     preprocessor.storage = storage
     preprocessor._load_index_config(config)
     preprocessor.storage.initialize_db(preprocessor.index_config)
-    _force_clean_tables(QUERY_LOG_NAME, TEST_NAMESPACE)
     preprocessor.begin_builders(caller="cli")
 
     metadata = MetaData(
@@ -278,5 +222,6 @@ def query_preprocessed(siesta_app):
         log_name=QUERY_LOG_NAME,
         storage_type="s3",
     )
+    storage.read_metadata_table(metadata)  # loads trace_count etc., as the query module does
 
     return {"storage": storage, "metadata": metadata, "config": config}

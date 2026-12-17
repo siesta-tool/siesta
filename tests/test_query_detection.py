@@ -1,5 +1,5 @@
 """
-Integration tests for process_detection_query_local().
+Integration tests for process_detection_query().
 
 Requires MinIO at localhost:9000.  The ``query_preprocessed`` fixture
 (defined in conftest.py) preprocesses datasets/test.csv once per session
@@ -16,41 +16,36 @@ Dataset (test.csv)
 
 Helper
 ------
-  _query(pattern, metadata) -> str
-      Runs process_detection_query_local and returns the result string.
+  _query(pattern, metadata, support_threshold=0.0) -> dict
+      Runs process_detection_query and returns its response.
 
-  _total(result_str) -> int
-      Parses the "Total: N" prefix from the result string.
+  _total(response) -> int
+      Number of detected traces.
 
-  _trace_ids_in_result(result_str) -> set[str]
-      Returns every "trace_N" token found anywhere in the result string.
+  _trace_ids(response) -> set[str]
+      IDs of the detected traces.
 """
-import re
 import socket
 import pytest
 
-from siesta.modules.query.query_types.query_processors_detection import (
-    process_detection_query_local,
-)
+from siesta.modules.query.processors.detection_query import process_detection_query
 
 
 # ── helpers ──────────────────────────────────────────────────────────
 
-def _query(pattern: str, metadata) -> str:
-    config = {"query": {"alt_pattern": pattern}}
-    result = process_detection_query_local(config, metadata)
-    assert result is not None, "process_detection_query_local returned None"
-    return result
+def _query(pattern: str, metadata, support_threshold: float = 0.0) -> dict:
+    config = {"query": {"pattern": pattern}, "support_threshold": support_threshold}
+    response = process_detection_query(config, metadata)
+    assert response["code"] == 200
+    return response
 
 
-def _total(result: str) -> int:
-    m = re.match(r"Total:\s*(\d+)", result)
-    assert m is not None, f"Could not parse 'Total:' from: {result!r}"
-    return int(m.group(1))
+def _total(response: dict) -> int:
+    return response["total"]
 
 
-def _trace_ids(result: str) -> set:
-    return set(re.findall(r"trace_\d+", result))
+def _trace_ids(response: dict) -> set:
+    return {d["trace_id"] for d in response["detected"]}
 
 
 # ── skip guard ───────────────────────────────────────────────────────
@@ -256,3 +251,29 @@ class TestAttributeInOrBranch:
         md = query_preprocessed["metadata"]
         result = _query('(A[resource="r9"]||B[resource="r9"]) C', md)
         assert _total(result) == 0
+
+
+# ══════════════════════════════════════════════════════════════════════
+# Support: matching traces / all traces (4)
+# ══════════════════════════════════════════════════════════════════════
+
+class TestSupport:
+
+    @pytest.mark.parametrize("pattern,expected", [
+        ("A B", 0.25),
+        ("A C", 0.5),
+        ("A B C", 0.25),        # three matched events, still one trace
+        ("(A||B) C", 0.75),
+        ("X E", 0.0),
+    ])
+    def test_support_is_fraction_of_traces(self, query_preprocessed, pattern, expected):
+        response = _query(pattern, query_preprocessed["metadata"])
+        assert response["support"] == pytest.approx(expected)
+        assert all(d["support"] == response["support"] for d in response["detected"])
+
+    @pytest.mark.parametrize("threshold,total", [(0.4, 2), (0.5, 2), (0.6, 0)])
+    def test_threshold_applies_to_pattern_support(self, query_preprocessed, threshold, total):
+        """A C has support 0.5, so it is returned up to and including that threshold."""
+        response = _query("A C", query_preprocessed["metadata"], support_threshold=threshold)
+        assert _total(response) == total
+        assert response["support"] == pytest.approx(0.5)
