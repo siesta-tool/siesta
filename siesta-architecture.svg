@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1390" height="920" viewBox="0 0 1390 920" role="img" font-family="Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1390" height="1024" viewBox="0 0 1390 1024" role="img" font-family="Helvetica, Arial, sans-serif">
 <title>Siesta architecture</title>
-<desc>Users, the CLI and Kafka feed the Siesta process (FastAPI modules on a shared core). Each request runs as a task that answers with its pid at once and keeps running if the connection drops. The process runs Spark jobs that read and write tables through the abstract StorageManager (S3 by default) and writes result files and task records to output/.</desc>
+<desc>Users, the CLI and Kafka feed the Siesta process (FastAPI modules on a shared core). The systemManager owns the settings and rebuilds the other components when they change at runtime; the fileManager keeps every local file under output/. Each request runs as a task that answers with its pid at once and keeps running if the connection drops. The process runs Spark jobs that read and write tables through the abstract StorageManager (S3 by default) and writes result files, task records and settings overrides to output/.</desc>
 <defs>
 <marker id="blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#6c8ebf"/></marker>
 <marker id="gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#555555"/></marker>
@@ -8,7 +8,7 @@
 <marker id="green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#82b366"/></marker>
 <marker id="yellow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#d6b656"/></marker>
 </defs>
-<rect width="1390" height="920" fill="#ffffff"/>
+<rect width="1390" height="1024" fill="#ffffff"/>
 
 <!-- Title -->
 <text x="20" y="34" font-size="20" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">Siesta architecture</tspan></text>
@@ -40,7 +40,7 @@
 <text x="250" y="280" font-size="12" text-anchor="middle" fill="#fff" xml:space="preserve"><tspan font-weight="bold">1</tspan></text>
 
 <!-- Siesta process -->
-<rect x="290" y="130" width="400" height="689" rx="8" fill="#dae8fc" stroke="#6c8ebf"/>
+<rect x="290" y="130" width="400" height="793" rx="8" fill="#dae8fc" stroke="#6c8ebf"/>
 <text x="490" y="154" font-size="15" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Siesta API</tspan> – FastAPI / uvicorn</text>
 <text x="490" y="172" font-size="11" text-anchor="middle" xml:space="preserve">also the Spark driver · modules are discovered at startup</text>
 <rect x="305" y="186" width="370" height="46" rx="3" fill="#ffffff" stroke="#6c8ebf"/>
@@ -64,43 +64,52 @@
 <rect x="305" y="520" width="370" height="46" rx="3" fill="#ffffff" stroke="#6c8ebf"/>
 <text x="317" y="538" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">/tasks</tspan> – follow, retrieve and cancel requests</text>
 <text x="317" y="555" font-size="11" text-anchor="start" fill="#333" xml:space="preserve">list · inspect · retrieve · cancel</text>
-<rect x="305" y="574" width="370" height="30" rx="3" fill="#ffffff" stroke="#6c8ebf"/>
-<text x="317" y="593" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">/docs</tspan>  Swagger UI  ·  /health</text>
+<rect x="305" y="574" width="370" height="46" rx="3" fill="#ffffff" stroke="#6c8ebf"/>
+<text x="317" y="592" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">/system</tspan> – read and change settings at runtime</text>
+<text x="317" y="609" font-size="11" text-anchor="start" fill="#333" xml:space="preserve">config · schema · status · update · reset · restart</text>
+<rect x="305" y="628" width="370" height="30" rx="3" fill="#ffffff" stroke="#6c8ebf"/>
+<text x="317" y="647" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">/docs</tspan>  Swagger UI  ·  /health</text>
 
 <!-- Core -->
-<rect x="305" y="620" width="370" height="184" rx="4" fill="#e1d5e7" stroke="#9673a6"/>
-<text x="490" y="640" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">siesta/core</tspan> – shared by every module</text>
-<rect x="315" y="650" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
-<text x="401" y="668" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">config</tspan></text>
-<text x="401" y="684" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">defaults + JSON file</text>
-<rect x="493" y="650" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
-<text x="579" y="668" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">module discovery</tspan></text>
-<text x="579" y="684" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">siesta/modules/*/main.py</text>
-<rect x="315" y="700" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
-<text x="401" y="718" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">sparkManager</tspan></text>
-<text x="401" y="734" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">one Spark session</text>
-<rect x="493" y="700" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
-<text x="579" y="718" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">storageFactory</tspan></text>
-<text x="579" y="734" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">picks the storage backend</text>
-<rect x="315" y="750" width="350" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
-<text x="490" y="768" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">taskManager</tspan></text>
-<text x="490" y="784" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">runs each request as a task · pid · cancel · records in output/tasks</text>
+<rect x="305" y="674" width="370" height="234" rx="4" fill="#e1d5e7" stroke="#9673a6"/>
+<text x="490" y="694" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">siesta/core</tspan> – shared by every module</text>
+<rect x="315" y="704" width="350" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
+<text x="490" y="722" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">systemManager</tspan></text>
+<text x="490" y="738" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">owns the settings · applies changes at runtime · rebuilds components</text>
+<rect x="315" y="754" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
+<text x="401" y="772" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">config</tspan></text>
+<text x="401" y="788" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">settings, layered sources</text>
+<rect x="493" y="754" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
+<text x="579" y="772" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">module discovery</tspan></text>
+<text x="579" y="788" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">siesta/modules/*/main.py</text>
+<rect x="315" y="804" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
+<text x="401" y="822" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">sparkManager</tspan></text>
+<text x="401" y="838" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">one Spark session</text>
+<rect x="493" y="804" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
+<text x="579" y="822" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">storageFactory</tspan></text>
+<text x="579" y="838" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">picks the storage backend</text>
+<rect x="315" y="854" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
+<text x="401" y="872" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">taskManager</tspan></text>
+<text x="401" y="888" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">requests as tasks · pid · cancel</text>
+<rect x="493" y="854" width="172" height="44" rx="3" fill="#ffffff" stroke="#9673a6"/>
+<text x="579" y="872" font-size="11" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">fileManager</tspan></text>
+<text x="579" y="888" font-size="10.5" text-anchor="middle" fill="#333" xml:space="preserve">every local file in output/</text>
 
 <!-- CLI -->
-<rect x="20" y="652" width="190" height="56" rx="6" fill="#f5f5f5" stroke="#666666"/>
-<text x="115" y="675" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">CLI</tspan></text>
-<text x="115" y="693" font-size="11" text-anchor="middle" xml:space="preserve">main.py &lt;module&gt; …</text>
-<path d="M210 680 L303 680" fill="none" stroke="#555555" stroke-width="1.5" marker-end="url(#gray)"/>
-<rect x="213.0" y="673" width="74" height="15" fill="#ffffff"/>
-<text x="250" y="684" font-size="11" text-anchor="middle" xml:space="preserve">same modules</text>
+<rect x="20" y="760" width="190" height="56" rx="6" fill="#f5f5f5" stroke="#666666"/>
+<text x="115" y="783" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">CLI</tspan></text>
+<text x="115" y="801" font-size="11" text-anchor="middle" xml:space="preserve">main.py &lt;module&gt; …</text>
+<path d="M210 788 L303 788" fill="none" stroke="#555555" stroke-width="1.5" marker-end="url(#gray)"/>
+<rect x="213.0" y="781" width="74" height="15" fill="#ffffff"/>
+<text x="250" y="792" font-size="11" text-anchor="middle" xml:space="preserve">same modules</text>
 
 <!-- Configuration -->
-<rect x="290" y="846" width="400" height="52" rx="6" fill="#fff2cc" stroke="#d6b656"/>
-<text x="490" y="867" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Configuration</tspan></text>
-<text x="490" y="885" font-size="11" text-anchor="middle" xml:space="preserve">config/siesta.config.json · SPARK_* environment variables</text>
-<path d="M490 846 L490 806" fill="none" stroke="#d6b656" stroke-width="1.5" marker-end="url(#yellow)"/>
-<rect x="454.0" y="824" width="72" height="15" fill="#ffffff"/>
-<text x="490" y="835" font-size="11" text-anchor="middle" xml:space="preserve">read at start</text>
+<rect x="290" y="950" width="400" height="52" rx="6" fill="#fff2cc" stroke="#d6b656"/>
+<text x="490" y="971" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">Configuration</tspan> – later sources win</text>
+<text x="490" y="989" font-size="11" text-anchor="middle" xml:space="preserve">defaults · environment · --config file · output/system/overrides.json</text>
+<path d="M490 950 L490 910" fill="none" stroke="#d6b656" stroke-width="1.5" marker-end="url(#yellow)" marker-start="url(#yellow)"/>
+<rect x="420.0" y="928" width="140" height="15" fill="#ffffff"/>
+<text x="490" y="939" font-size="11" text-anchor="middle" xml:space="preserve">read at start · overrides</text>
 
 <!-- Spark -->
 <rect x="820" y="130" width="550" height="290" rx="8" fill="#ffe6cc" stroke="#d79b00"/>
@@ -183,11 +192,11 @@
 <path d="M1098 639 v17 a120.0 5 0 0 0 240 0 v-17" fill="#f8cecc" stroke="#b85450"/><ellipse cx="1218.0" cy="639" rx="120.0" ry="5" fill="#f8cecc" stroke="#b85450"/>
 <text x="1218.0" y="653.5" font-size="12" text-anchor="middle" font-family="Courier New, Courier, monospace" xml:space="preserve">declare_constraints</text>
 <text x="1095" y="682" font-size="11" text-anchor="middle" fill="#333" xml:space="preserve">and the uploaded files: <tspan font-family="Courier New, Courier, monospace">batches/</tspan> · <tspan font-family="Courier New, Courier, monospace">pending_batches/</tspan> lists those not indexed yet</text>
-<path d="M690 672 L818 672" fill="none" stroke="#d79b00" stroke-width="1.5" marker-end="url(#orange)"/>
-<rect x="731.0" y="653" width="46" height="15" fill="#ffffff"/>
-<text x="754" y="664" font-size="11" text-anchor="middle" xml:space="preserve">uploads</text>
-<rect x="721.0" y="679" width="66" height="15" fill="#ffffff"/>
-<text x="754" y="690" font-size="11" text-anchor="middle" xml:space="preserve">list · delete</text>
+<path d="M690 680 L818 680" fill="none" stroke="#d79b00" stroke-width="1.5" marker-end="url(#orange)"/>
+<rect x="731.0" y="661" width="46" height="15" fill="#ffffff"/>
+<text x="754" y="672" font-size="11" text-anchor="middle" xml:space="preserve">uploads</text>
+<rect x="721.0" y="687" width="66" height="15" fill="#ffffff"/>
+<text x="754" y="698" font-size="11" text-anchor="middle" xml:space="preserve">list · delete</text>
 
 <!-- Storage backends -->
 <path d="M952 742 V716" stroke="#b85450" stroke-width="1.5" stroke-dasharray="5 4"/><path d="M952 704 L945 716 H959 Z" fill="#fff" stroke="#b85450" stroke-width="1.5"/>
@@ -205,27 +214,27 @@
 <text x="1238" y="794" font-size="11" text-anchor="middle" xml:space="preserve">register it in StorageManagerFactory</text>
 
 <!-- Output -->
-<rect x="820" y="846" width="550" height="52" rx="6" fill="#d5e8d4" stroke="#82b366"/>
-<text x="1095" y="867" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">output/</tspan> – result files and task records on local disk</text>
-<text x="1095" y="885" font-size="11" text-anchor="middle" xml:space="preserve">CSV · JSON · BPMN · PNML · PNG · HTML · tasks/ (state and result of each task)</text>
-<path d="M690 772 L754 772 L754 872 L818 872" fill="none" stroke="#82b366" stroke-width="1.5" marker-end="url(#green)"/>
-<rect x="732.0" y="808" width="44" height="15" fill="#ffffff"/>
-<text x="754" y="819" font-size="11" text-anchor="middle" xml:space="preserve">results</text>
+<rect x="820" y="950" width="550" height="52" rx="6" fill="#d5e8d4" stroke="#82b366"/>
+<text x="1095" y="971" font-size="12" text-anchor="middle" xml:space="preserve"><tspan font-weight="bold">output/</tspan> – local files, kept by the fileManager</text>
+<text x="1095" y="989" font-size="11" text-anchor="middle" xml:space="preserve">results/&lt;pid&gt;/ (CSV · JSON · BPMN · PNML · PNG · HTML) · tasks/ · scratch/ · system/</text>
+<path d="M665 876 L754 876 L754 976 L818 976" fill="none" stroke="#82b366" stroke-width="1.5" marker-end="url(#green)"/>
+<rect x="732.0" y="919" width="44" height="15" fill="#ffffff"/>
+<text x="754" y="930" font-size="11" text-anchor="middle" xml:space="preserve">results</text>
 
 <!-- Legend -->
-<rect x="20" y="756" width="190" height="142" rx="3" fill="#ffffff" stroke="#666666"/>
-<text x="32" y="775" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">Legend</tspan></text>
-<path d="M32 792 L70 792" fill="none" stroke="#6c8ebf" stroke-width="1.5" marker-end="url(#blue)"/>
-<text x="80" y="796" font-size="11" text-anchor="start" xml:space="preserve">HTTP request</text>
-<path d="M32 808 L70 808" fill="none" stroke="#555555" stroke-width="1.5" marker-end="url(#gray)"/>
-<text x="80" y="812" font-size="11" text-anchor="start" xml:space="preserve">control</text>
-<path d="M32 824 L70 824" fill="none" stroke="#d79b00" stroke-width="1.5" marker-end="url(#orange)"/>
-<text x="80" y="828" font-size="11" text-anchor="start" xml:space="preserve">stored data</text>
-<path d="M32 840 L70 840" fill="none" stroke="#82b366" stroke-width="1.5" marker-end="url(#green)"/>
-<text x="80" y="844" font-size="11" text-anchor="start" xml:space="preserve">local files</text>
-<path d="M32 856 L70 856" fill="none" stroke="#6c8ebf" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#blue)"/>
-<text x="80" y="860" font-size="11" text-anchor="start" xml:space="preserve">optional</text>
-<circle cx="51" cy="880" r="11" fill="#6c8ebf"/>
-<text x="51" y="884" font-size="12" text-anchor="middle" fill="#fff" xml:space="preserve"><tspan font-weight="bold">1</tspan></text>
-<text x="80" y="884" font-size="11" text-anchor="start" xml:space="preserve">indexing, in order</text>
+<rect x="20" y="860" width="190" height="142" rx="3" fill="#ffffff" stroke="#666666"/>
+<text x="32" y="879" font-size="12" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">Legend</tspan></text>
+<path d="M32 896 L70 896" fill="none" stroke="#6c8ebf" stroke-width="1.5" marker-end="url(#blue)"/>
+<text x="80" y="900" font-size="11" text-anchor="start" xml:space="preserve">HTTP request</text>
+<path d="M32 912 L70 912" fill="none" stroke="#555555" stroke-width="1.5" marker-end="url(#gray)"/>
+<text x="80" y="916" font-size="11" text-anchor="start" xml:space="preserve">control</text>
+<path d="M32 928 L70 928" fill="none" stroke="#d79b00" stroke-width="1.5" marker-end="url(#orange)"/>
+<text x="80" y="932" font-size="11" text-anchor="start" xml:space="preserve">stored data</text>
+<path d="M32 944 L70 944" fill="none" stroke="#82b366" stroke-width="1.5" marker-end="url(#green)"/>
+<text x="80" y="948" font-size="11" text-anchor="start" xml:space="preserve">local files</text>
+<path d="M32 960 L70 960" fill="none" stroke="#6c8ebf" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#blue)"/>
+<text x="80" y="964" font-size="11" text-anchor="start" xml:space="preserve">optional</text>
+<circle cx="51" cy="984" r="11" fill="#6c8ebf"/>
+<text x="51" y="988" font-size="12" text-anchor="middle" fill="#fff" xml:space="preserve"><tspan font-weight="bold">1</tspan></text>
+<text x="80" y="988" font-size="11" text-anchor="start" xml:space="preserve">indexing, in order</text>
 </svg>

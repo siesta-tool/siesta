@@ -76,7 +76,6 @@ services:
     ports:
       - '7077:7077'
       - '8085:8085'
-      - '8084:8081'
 
   spark-worker:
     container_name: spark-worker
@@ -123,7 +122,7 @@ services:
       - --webui-port
       - '8083'
     ports:
-      - '9084:9084'
+      - '8083:8083'
     networks:
       - siesta-net
 
