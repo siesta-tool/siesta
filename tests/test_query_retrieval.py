@@ -1,28 +1,30 @@
 """
-End-to-end retrieval tests for detection queries: does matching over the
-events fetched from the pair index give the same answer as matching over
-the whole trace?
+End-to-end retrieval tests for detection queries. They verify that matching over
+the events retrieved from the pair index yields the same result as matching over
+the whole trace.
 
-The pair rows come from the real indexer (``_calculate_pairs_stnm``, skip
-till next match, unbounded lookback).  Retrieval, pruning and trace
-reconstruction follow ``processors/detection_query.py``, whose Spark column
-expressions are modelled here in plain Python:
+The pair rows are produced by the indexer itself (``_calculate_pairs_stnm``, with
+skip-till-next-match semantics and an unbounded lookback). Retrieval, pruning and
+trace reconstruction follow ``processors/detection_query.py``; its Spark column
+expressions are reproduced here in plain Python:
 
-- a row is fetched when ``(source, target)`` is a responded or auxiliary
-  pair, ``(*, target)`` or ``(source, *)`` included;
-- when every OR-branch has required (non-``*``) pairs, a trace survives only
-  if it has all required pairs of some branch;
-- the fetched events, ordered by position, are handed to the CEP adapter.
+- a row is fetched when ``(source, target)`` is a responded or auxiliary pair,
+  including the wildcard forms ``(*, target)`` and ``(source, *)``;
+- when every OR-branch has required (non-``*``) pairs, a trace is retained only
+  if it contains all required pairs of at least one branch;
+- the fetched events, ordered by position, are passed to the CEP adapter.
 
-Negation is where this can go wrong: a forbidden activity is in no responded
-pair, so only the auxiliary pairs bring its occurrences (and the occurrences
-of the activities around its gap) into the reconstructed trace.
+Negation is the case most prone to retrieval errors: a forbidden activity belongs
+to no responded pair, so only the auxiliary pairs bring its occurrences, and those
+of the activities surrounding its gap, into the reconstructed trace.
+
+Requires pyspark to be importable, but neither a Spark session nor MinIO.
 """
 import random
 
 import pytest
 
-pytest.importorskip("pyspark")  # computations.py imports pyspark at module level
+pytest.importorskip("pyspark")  # The computations module imports pyspark at import time.
 
 from siesta.modules.index.computations import _calculate_pairs_stnm
 from siesta.modules.query.CEP_adapter import find_occurrences_dsl
@@ -35,17 +37,21 @@ from siesta.modules.query.parse_seql import (
 )
 
 
-# -- helpers ----------------------------------------------------------
+# -- Helpers ----------------------------------------------------------
 
 def index_rows(trace):
-    """Pair rows of one trace: (source, target, trace_id, ts_a, ts_b,
-    pos_a, pos_b, attrs_a, attrs_b).  Positions double as timestamps."""
+    """Return the pair rows of one trace as produced by the indexer.
+
+    Each row has the form (source, target, trace_id, ts_a, ts_b, pos_a, pos_b,
+    attrs_a, attrs_b). Event positions are also used as timestamps.
+    """
     events = [(name, i, i, {}) for i, name in enumerate(trace)]
     rows, _ = _calculate_pairs_stnm(("t", events), None, (10**9, "index"))
     return rows
 
 
 def fetched_pairs(pattern):
+    """Return the (source, target) keys of the responded and auxiliary pairs of a pattern."""
     responded = extract_responded_pairs(pattern)
     keys = {(rp.source.label, rp.target.label) for rp in responded}
     keys |= {(s, t) for s, t, _ in extract_info_pairs(pattern)}
@@ -53,6 +59,11 @@ def fetched_pairs(pattern):
 
 
 def required_pairs(pattern):
+    """Return the required pairs of each OR-branch, or None if traces cannot be pruned.
+
+    Pairs with a starred endpoint are optional and therefore not required. Pruning
+    is possible only when every branch has at least one required pair.
+    """
     required = {}
     for rp in extract_responded_pairs(pattern):
         if Quantifier.STAR in (rp.source_quantifier, rp.target_quantifier):
@@ -64,7 +75,7 @@ def required_pairs(pattern):
 
 
 def detect(pattern, trace):
-    """Match positions found through the index, or None."""
+    """Return the match positions found over the events retrieved from the index, or None."""
     keys = fetched_pairs(pattern)
 
     def wanted(source, target):
@@ -89,48 +100,51 @@ def detect(pattern, trace):
 
 
 def full_trace(pattern, trace):
-    """Match positions over the whole trace, or None."""
+    """Return the match positions found over the whole trace, or None."""
     events = [{"name": name} for name in trace]
     return find_occurrences_dsl(list(trace), pattern, events=events) or None
 
 
-# -- regression cases -------------------------------------------------
+# -- Regression cases -------------------------------------------------
 
 class TestNegationRetrieval:
-    """Each case failed before the negation gap's neighbours were anchored."""
+    """Regression cases that failed before the neighbours of a negation gap were anchored."""
 
     @pytest.mark.parametrize("pattern, trace", [
-        # The nearest positive before X is optional: in the match without it,
-        # X's real neighbour must anchor it, or X is never fetched.
+        # The nearest positive activity before X is optional. In a match that
+        # omits it, X must be anchored by its actual neighbour; otherwise X is
+        # never fetched.
         ("A B* !X C", "CAXCA"),
         ("A B* !X C", "AXC"),
-        # Leading gap whose first successor is optional.
+        # A leading negation gap whose first successor is optional.
         ("!X A* C D", "XCD"),
         ("!X A* C D", "XYCCD"),
     ])
     def test_forbidden_activity_is_fetched(self, pattern, trace):
+        """The forbidden activity is retrieved, so the index-based match also rejects the trace."""
         assert full_trace(pattern, trace) is None
         assert detect(pattern, trace) is None
 
     @pytest.mark.parametrize("pattern, trace", [
-        # The only match uses the last A before an X-free stretch; the (A, C)
-        # row pairs the first A only.
+        # The only match uses the last A before a stretch without X, whereas the
+        # (A, C) row pairs only the first A.
         ("A !X C", "AYXDAC"),
         ("A !X C D", "AXAXACDY"),
         ("A !X B+ C", "AAXADBC"),
         ("A !X (B||C) D", "DAXABD"),
         ("A !(X||Y) C", "YAXAAAC"),
         ("(A||B) !X C", "BDDDXBYC"),
-        # Trailing gap: the last B, with no X after it.
+        # A trailing negation gap: the match uses the last B, which no X follows.
         ("A B !X", "YABYXB"),
     ])
     def test_last_occurrence_before_gap_is_fetched(self, pattern, trace):
+        """The last occurrence before the negation gap is retrieved, so both matches coincide."""
         expected = full_trace(pattern, trace)
         assert expected is not None
         assert detect(pattern, trace) == expected
 
 
-# -- property test ----------------------------------------------------
+# -- Property-based test ----------------------------------------------
 
 PATTERNS = [
     "A B C", "A+ B", "A B+ C",
@@ -145,8 +159,10 @@ PATTERNS = [
 
 @pytest.mark.parametrize("pattern", PATTERNS)
 def test_index_retrieval_agrees_with_full_trace(pattern):
-    """Whether a trace matches must not depend on reading it through the
-    index (random traces over a small alphabet, so activities repeat)."""
+    """Whether a trace matches does not depend on whether it is read through the index.
+
+    The random traces are drawn from a small alphabet so that activities repeat.
+    """
     rng = random.Random(pattern)
     for _ in range(300):
         trace = "".join(rng.choice("ABCDXY") for _ in range(rng.randint(2, 8)))

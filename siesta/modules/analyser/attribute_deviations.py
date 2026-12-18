@@ -1,16 +1,29 @@
-"""
-Attribute deviation analysis pipeline - pure PySpark implementation.
+"""Detection of anomalous event attribute values, implemented in PySpark.
 
-Steps (configurable via the `steps` list parameter):
-  0  value_freq_inter     - global rarity: inter-trace support surprise per (attribute, value)
-  0  value_freq_intra     - within-trace overuse: robust z-score of intra-trace occurrence count
-  1  activity_attribute   - per-(activity, attribute) distribution: surprise / z-score
-  2  position_conditioned - per-(activity, position-bucket, attribute): surprise / z-score
-  3  ngram_context        - per-(n-gram ending at event, attribute): surprise / z-score
-  4  value_transition     - (prev->curr) value transition rarity, categorical only
+Each step scores every (event, attribute) pair in a given context and flags
+the pair as a deviation when its score reaches the step's threshold. The
+steps are selected through the ``steps`` parameter of
+:func:`compute_attribute_deviations`:
 
-Attribute keys matching a timestamp pattern are excluded automatically.
-Attribute values are stored as strings; numeric keys are detected via cast-success fraction.
+  0  value_freq_inter     - Global rarity: inter-trace support surprise per
+                            (attribute, value).
+  0  value_freq_intra     - Within-trace overuse: robust z-score of the number
+                            of occurrences of a value within a trace.
+  1  activity_attribute   - Distribution per (activity, attribute): surprise
+                            or z-score.
+  2  position_conditioned - Distribution per (activity, relative position
+                            bucket, attribute): surprise or z-score.
+  3  ngram_context        - Distribution per (n-gram of activities ending at
+                            the event, attribute): surprise or z-score.
+  4  value_transition     - Rarity of the (previous -> current) value
+                            transition; intended for categorical attributes.
+
+Categorical attributes are scored by Laplace-smoothed surprise (-log2 of the
+smoothed relative frequency); numeric attributes are scored by the robust,
+MAD-based z-score. Attribute keys that contain the whole word time, timestamp
+or date are excluded automatically. Attribute values are stored as strings;
+an attribute key is treated as numeric when at least 90% of its values can be
+cast to double.
 """
 from __future__ import annotations
 
@@ -24,7 +37,7 @@ from pyspark.sql.window import Window
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Step name constants
+# Step Name Constants
 # ---------------------------------------------------------------------------
 
 STEP_FREQ_INTER    = "value_freq_inter"
@@ -45,14 +58,32 @@ _STEP_TO_NAMES: Dict[int, List[str]] = {
 ALL_STEPS: List[int] = list(_STEP_TO_NAMES.keys())
 
 # ---------------------------------------------------------------------------
-# Low-level helpers
+# Low-level Helpers
 # ---------------------------------------------------------------------------
 
-def _explode_attrs(events_df: DataFrame, excluded_keys: Optional[List[str]]) -> DataFrame:
-    """Explode the attributes MapType to (trace_id, position, activity, attr_key, attr_value).
+# Attribute keys whose names denote a timestamp: "time" as a whole word (e.g. the XES key
+# "time:timestamp"), and "timestamp", "datetime" or "date" as a name component, where
+# underscores, other punctuation and camel case separate components (e.g. "timestamp_end",
+# "start_date", "createdDate"). A component "time" alone is not sufficient, because keys such
+# as "waiting_time" usually hold durations; keys of that form whose values are timestamps are
+# detected by value instead.
+# Case-insensitivity is scoped with (?i:...), because a bare (?i) would also apply to the
+# camel-case alternative, which must remain case-sensitive.
+_TIMESTAMP_KEY = (
+    r"(?i:\btime\b)"
+    r"|(?i:(^|[^a-z0-9])(timestamp|datetime|date)([^a-z0-9]|$))"
+    r"|[a-z0-9](Timestamp|DateTime|Datetime|Date)([^a-z]|$)"
+)
 
-    Drops null values and automatically filters keys whose names contain
-    time / timestamp / date (case-insensitive).
+
+def _explode_attrs(events_df: DataFrame, excluded_keys: Optional[List[str]]) -> DataFrame:
+    """Explode the attributes map into one row per (event, attribute).
+
+    The result has the columns ``trace_id``, ``position``, ``activity``,
+    ``attr_key`` and ``attr_value``. Null keys and values are dropped, as are
+    the keys listed in ``excluded_keys`` and the keys whose names denote a
+    timestamp (see ``_TIMESTAMP_KEY``). Keys whose values are timestamps are
+    removed separately by ``_detect_timestamp_keys``.
     """
     result = (
         events_df
@@ -61,15 +92,34 @@ def _explode_attrs(events_df: DataFrame, excluded_keys: Optional[List[str]]) -> 
             F.explode_outer("attributes").alias("attr_key", "attr_value"),
         )
         .filter(F.col("attr_key").isNotNull() & F.col("attr_value").isNotNull())
-        .filter(~F.col("attr_key").rlike(r"(?i)\b(time|timestamp|date)\b"))
+        .filter(~F.col("attr_key").rlike(_TIMESTAMP_KEY))
     )
     if excluded_keys:
         result = result.filter(~F.col("attr_key").isin(excluded_keys))
     return result
 
 
+def _detect_timestamp_keys(exploded: DataFrame) -> List[str]:
+    """Return the attribute keys for which at least 90% of the values are timestamps.
+
+    A value counts as a timestamp if it casts to a timestamp but not to a number; values such
+    as "2024", which Spark also casts to a timestamp, therefore count as numeric.
+    """
+    is_timestamp = F.expr("try_cast(attr_value as timestamp)").isNotNull() \
+        & F.expr("try_cast(attr_value as double)").isNull()
+    rows = (
+        exploded
+        .groupBy("attr_key")
+        .agg((F.sum(is_timestamp.cast("integer")) / F.count("*")).alias("_frac"))
+        .filter(F.col("_frac") >= 0.9)
+        .select("attr_key")
+        .collect()
+    )
+    return [r.attr_key for r in rows]
+
+
 def _detect_numeric_keys(exploded: DataFrame) -> List[str]:
-    """Return attr_key values where ≥90 % of values successfully cast to double."""
+    """Return the attribute keys for which at least 90% of the values cast to double."""
     rows = (
         exploded
         .withColumn("_n", F.expr("try_cast(attr_value as double)").isNotNull().cast("integer"))
@@ -83,9 +133,20 @@ def _detect_numeric_keys(exploded: DataFrame) -> List[str]:
 
 
 def _dev_record(df: DataFrame, step: str, ctx_expr: Any, threshold: float) -> DataFrame:
-    """Project a scored DataFrame to the standard deviation record schema.
+    """Project a scored DataFrame onto the standard deviation record schema.
 
-    ctx_expr: a Spark Column expression that becomes the 'context' field.
+    The record contains the event and attribute identifiers, the step name,
+    a context string, the score, the threshold and the boolean
+    ``is_deviation`` (score >= threshold).
+
+    Args:
+        df: DataFrame with the event and attribute columns and ``score``.
+        step: Name of the step that produced the scores.
+        ctx_expr: Spark Column expression that becomes the ``context`` field.
+        threshold: Score at or above which a record is a deviation.
+
+    Returns:
+        The projected DataFrame.
     """
     return df.select(
         F.col("trace_id"),
@@ -109,7 +170,13 @@ def _score_cat(
     ctx_expr: Any,
     alpha: float,
 ) -> DataFrame:
-    """Laplace-smoothed categorical surprise per (group_cols, attr_key, attr_value)."""
+    """Score categorical values by Laplace-smoothed surprise within each group.
+
+    For every (group_cols, attr_key) group, the score of a value is
+    ``-log2((count + alpha) / (total + alpha * (vocabulary + 1)))``, where
+    ``vocabulary`` is the number of distinct values in the group; the extra
+    vocabulary slot reserves probability mass for unseen values.
+    """
     cnt = df.groupBy(*group_cols, "attr_key", "attr_value").agg(
         F.count("*").alias("_cnt")
     )
@@ -138,8 +205,15 @@ def _score_num(
     step: str,
     ctx_expr: Any,
 ) -> DataFrame:
-    """Robust z-score (MAD-based) per (group_cols, attr_key) for numeric attr_values."""
-    # ANSI-safe numeric parsing: malformed values become NULL instead of raising.
+    """Score numeric values by the robust, MAD-based z-score within each group.
+
+    For every (group_cols, attr_key) group, the score of a value v is
+    ``|0.6745 * (v - median) / MAD|``, where MAD is the median absolute
+    deviation; the score is 0 when MAD is 0. Medians are approximate
+    (``percentile_approx``). Values that cannot be parsed as double are
+    ignored.
+    """
+    # try_cast is safe under ANSI mode: malformed values become NULL instead of raising an error.
     num = df.withColumn("_v", F.expr("try_cast(attr_value as double)")).filter(F.col("_v").isNotNull())
 
     med = num.groupBy(*group_cols, "attr_key").agg(
@@ -165,7 +239,15 @@ def _score_num(
 
 
 def _add_bucket_col(events_df: DataFrame, n_buckets: int) -> DataFrame:
-    """Return (trace_id, position, _bucket) with equal-width relative-position buckets."""
+    """Assign each event to an equal-width bucket of its relative position in the trace.
+
+    The relative position is ``position / max_position`` within the trace (0
+    for single-event traces), and the bucket is
+    ``min(floor(relative * n_buckets), n_buckets - 1)``.
+
+    Returns:
+        DataFrame with the columns ``trace_id``, ``position`` and ``_bucket``.
+    """
     w = Window.partitionBy("trace_id")
     return (
         events_df.select("trace_id", "position")
@@ -187,7 +269,14 @@ def _add_bucket_col(events_df: DataFrame, n_buckets: int) -> DataFrame:
 
 
 def _add_ngram_col(events_df: DataFrame, n: int) -> DataFrame:
-    """Return (trace_id, position, _ngram); n-gram is the window of n activities ending at the event."""
+    """Attach to each event the n-gram of the n activities ending at that event.
+
+    Activities are joined by ``"->"``. The n-gram is null for the first
+    n - 1 events of a trace; for ``n <= 1`` it is the activity itself.
+
+    Returns:
+        DataFrame with the columns ``trace_id``, ``position`` and ``_ngram``.
+    """
     if n <= 1:
         return events_df.select("trace_id", "position", F.col("activity").alias("_ngram"))
 
@@ -208,11 +297,16 @@ def _add_ngram_col(events_df: DataFrame, n: int) -> DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# Per-step implementations
+# Step Implementations
 # ---------------------------------------------------------------------------
 
 def _step0a(exploded: DataFrame, total_traces: int, threshold: float, alpha: float) -> DataFrame:
-    """Inter-trace support surprise: −log₂(n_traces_with_value / total_traces)."""
+    """Score each value by its inter-trace support surprise (step 0, value_freq_inter).
+
+    The score is ``-log2(n_traces_with_value / total_traces)``, with the
+    support clamped below at 1e-9. The ``alpha`` argument is accepted for
+    signature uniformity but is not used.
+    """
     support = (
         exploded.groupBy("attr_key", "attr_value")
         .agg(
@@ -226,7 +320,12 @@ def _step0a(exploded: DataFrame, total_traces: int, threshold: float, alpha: flo
 
 
 def _step0b(exploded: DataFrame, threshold: float) -> DataFrame:
-    """Intra-trace count z-score: how often does the value appear within one trace vs. typically."""
+    """Score each value by the robust z-score of its per-trace count (step 0, value_freq_intra).
+
+    The number of occurrences of a value in a trace is compared with the
+    median count of the same (attribute, value) over the traces in which it
+    occurs, using the same MAD-based z-score as :func:`_score_num`.
+    """
     intra = (
         exploded.groupBy("trace_id", "attr_key", "attr_value")
         .agg(F.count("*").alias("_cnt"))
@@ -259,7 +358,7 @@ def _step1(
     cat_exp: DataFrame, num_exp: DataFrame,
     s_thr: float, z_thr: float, alpha: float,
 ) -> DataFrame:
-    """Per-(activity, attribute) distribution anomaly."""
+    """Score attribute values against their distribution per activity (step 1)."""
     parts = [
         _score_cat(cat_exp, ["activity"], s_thr, STEP_ACTIVITY_ATTR, F.col("activity"), alpha),
         _score_num(num_exp, ["activity"], z_thr, STEP_ACTIVITY_ATTR, F.col("activity")),
@@ -272,7 +371,7 @@ def _step2(
     n_buckets: int, s_thr: float, z_thr: float, alpha: float,
     events_df: DataFrame,
 ) -> DataFrame:
-    """Per-(activity, position-bucket, attribute) distribution anomaly."""
+    """Score attribute values against their distribution per activity and position bucket (step 2)."""
     buckets = _add_bucket_col(events_df, n_buckets)
     ctx = F.concat_ws("|", F.concat(F.lit("act="), F.col("activity")),
                       F.concat(F.lit("bucket="), F.col("_bucket").cast("string")))
@@ -289,13 +388,17 @@ def _step3(
     n: int, min_grp: int, s_thr: float, z_thr: float, alpha: float,
     events_df: DataFrame,
 ) -> DataFrame:
-    """Per-(n-gram, attribute) distribution anomaly; groups < min_grp skipped."""
+    """Score attribute values against their distribution per preceding n-gram (step 3).
+
+    Events without a complete n-gram are skipped, as are (n-gram, attribute)
+    groups with fewer than ``min_grp`` rows.
+    """
     ngrams = _add_ngram_col(events_df, n)
 
     cat_ng = cat_exp.join(ngrams, ["trace_id", "position"]).filter(F.col("_ngram").isNotNull())
     num_ng = num_exp.join(ngrams, ["trace_id", "position"]).filter(F.col("_ngram").isNotNull())
 
-    # Keep only n-gram × attr_key groups that meet minimum support
+    # Small (n-gram, attribute) groups yield unreliable distributions and are discarded.
     valid_ng_cat = (
         cat_ng.groupBy("_ngram", "attr_key").agg(F.count("*").alias("_gc"))
         .filter(F.col("_gc") >= min_grp).select("_ngram", "attr_key")
@@ -315,7 +418,14 @@ def _step3(
 def _step4(
     cat_exp: DataFrame, min_grp: int, s_thr: float, alpha: float,
 ) -> DataFrame:
-    """Value-transition rarity within traces (categorical only)."""
+    """Score the rarity of consecutive value transitions within traces (step 4).
+
+    For each attribute, the transition from the previous value of the same
+    attribute in the trace to the current value is scored by Laplace-smoothed
+    surprise, as in :func:`_score_cat`. Attributes with fewer than
+    ``min_grp`` transitions in total are skipped. The record context is the
+    previous value.
+    """
     w = Window.partitionBy("trace_id", "attr_key").orderBy("position")
     trans = (
         cat_exp
@@ -323,7 +433,7 @@ def _step4(
         .filter(F.col("_prev").isNotNull())
         .withColumn("_trans", F.concat_ws("->", F.col("_prev"), F.col("attr_value")))
     )
-    # Drop attr_keys with fewer than min_grp total transitions
+    # Attributes with too few transitions yield unreliable frequencies and are discarded.
     valid_keys = (
         trans.groupBy("attr_key").agg(F.count("*").alias("_n"))
         .filter(F.col("_n") >= min_grp).select("attr_key")
@@ -351,7 +461,7 @@ def _step4(
 
 
 # ---------------------------------------------------------------------------
-# Output assembly
+# Output Assembly
 # ---------------------------------------------------------------------------
 
 def _assemble(
@@ -361,7 +471,20 @@ def _assemble(
     support_threshold: Optional[float],
     filter_out: bool,
 ) -> List[Dict[str, Any]]:
-    """Collect flagged rows, join support, apply optional filter, build summary records."""
+    """Collect the flagged rows and merge them into one summary record per event attribute.
+
+    Each flagged row is enriched with ``inter_trace_support`` (fraction of
+    traces containing the value) and ``intra_trace_support`` (fraction of the
+    events of the same activity in the same trace whose value for the
+    attribute equals this value). If ``support_threshold`` is set, rows are
+    kept when ``inter_trace_support <= support_threshold`` if ``filter_out``
+    is true (common values are removed), and when
+    ``inter_trace_support >= support_threshold`` otherwise.
+
+    Returns:
+        One record per (trace_id, position, activity, attribute, value)
+        listing the steps that flagged it and the maximum score per step.
+    """
     support = (
         exploded.groupBy("attr_key", "attr_value")
         .agg(
@@ -369,7 +492,7 @@ def _assemble(
             .alias("inter_trace_support")
         )
     )
-    # Per-trace/activity frequency of a value for a given attribute key.
+    # Relative frequency of a value among the events of the same activity in the same trace.
     intra_base = (
         exploded.groupBy("trace_id", "activity", "attr_key")
         .agg(F.count("*").alias("_intra_total"))
@@ -408,7 +531,7 @@ def _assemble(
     if not rows:
         return []
 
-    # Aggregate to one record per (trace_id, position, activity, attr_key, attr_value)
+    # Merge the rows of different steps into one record per (trace_id, position, activity, attr_key, attr_value).
     summary: Dict[tuple, Dict[str, Any]] = {}
     for r in rows:
         key = (r.trace_id, r.position, r.activity, r.attr_key, r.attr_value)
@@ -440,7 +563,7 @@ def _assemble(
 
 
 # ---------------------------------------------------------------------------
-# HTML report
+# HTML Report
 # ---------------------------------------------------------------------------
 
 _STEP_LABELS = {
@@ -463,7 +586,18 @@ _STEP_TIPS = {
 
 
 def render_html(records: List[Dict[str, Any]], log_name: str, active_steps: List[str]) -> str:
-    """Render an interactive HTML deviation report from summary records."""
+    """Render an interactive HTML deviation report from the summary records.
+
+    Args:
+        records: Summary records as returned by
+            :func:`compute_attribute_deviations`.
+        log_name: Name of the event log, shown in the title.
+        active_steps: Names of the steps that were executed; one score column
+            is shown per step.
+
+    Returns:
+        The complete HTML document as a string.
+    """
     import json as _json
 
     step_cols   = [s for s in _STEP_LABELS if s in active_steps]
@@ -633,7 +767,7 @@ render();
 
 
 # ---------------------------------------------------------------------------
-# Public entry point
+# Public Entry Point
 # ---------------------------------------------------------------------------
 
 def compute_attribute_deviations(
@@ -652,12 +786,40 @@ def compute_attribute_deviations(
 ) -> tuple[List[Dict[str, Any]], List[str]]:
     """Run the attribute deviation pipeline on a Spark sequence table.
 
+    Args:
+        events_df: Sequence table with the columns ``trace_id``,
+            ``position``, ``activity`` and ``attributes`` (a map).
+        total_traces: Number of traces in the log, used to compute supports.
+        steps: Step numbers to execute (0-4, see the module docstring).
+        excluded_keys: Attribute keys to ignore in addition to the
+            automatically excluded time-related keys.
+        surprise_threshold: Deviation threshold for surprise scores
+            (categorical values, inter-trace rarity and transitions).
+        zscore_threshold: Deviation threshold for robust z-scores (numeric
+            values and intra-trace counts).
+        n_buckets: Number of relative-position buckets for step 2.
+        ngram_n: Length of the activity n-gram context for step 3.
+        min_group_size: Minimum group size for steps 3 and 4.
+        support_threshold: Optional inter-trace support bound applied to the
+            flagged records; see ``filter_out``.
+        filter_out: If true, keep only records whose inter-trace support is at
+            most ``support_threshold``; otherwise keep only records whose
+            support is at least ``support_threshold``.
+        alpha: Laplace smoothing constant for surprise scores.
+
     Returns:
-        (records, active_step_names) where records is the list of deviation
-        summary dicts and active_step_names is needed by render_html.
+        A tuple ``(records, active_step_names)``, where ``records`` is the list
+        of deviation summary dictionaries and ``active_step_names`` lists the
+        executed steps, as required by :func:`render_html`.
     """
     exploded = _explode_attrs(events_df, excluded_keys)
     exploded.cache()
+    cached = exploded  # Released at the end; ``exploded`` may be filtered below.
+    # Timestamps are unique per event and would be reported as deviations throughout.
+    timestamp_keys = _detect_timestamp_keys(exploded)
+    if timestamp_keys:
+        logger.info(f"Excluding attributes whose values are timestamps: {sorted(timestamp_keys)}")
+        exploded = exploded.filter(~F.col("attr_key").isin(timestamp_keys))
 
     numeric_keys = _detect_numeric_keys(exploded) if any(s in steps for s in [1, 2, 3]) else []
 
@@ -694,7 +856,7 @@ def compute_attribute_deviations(
         active.append(STEP_TRANSITION)
 
     if not parts:
-        exploded.unpersist()
+        cached.unpersist()
         return [], []
 
     combined = reduce(lambda a, b: a.unionByName(b), parts)
@@ -704,7 +866,7 @@ def compute_attribute_deviations(
     records = _assemble(flagged, exploded, total_traces, support_threshold, filter_out)
 
     flagged.unpersist()
-    exploded.unpersist()
+    cached.unpersist()
 
     logger.info("Attribute deviation pipeline complete - %d flagged records.", len(records))
     return records, active

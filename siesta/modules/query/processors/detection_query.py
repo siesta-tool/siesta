@@ -1,3 +1,10 @@
+"""Detection query processor.
+
+Find the traces of a log that match a SeQL pattern. Candidate traces are first
+selected from the pairs index using the activity pairs that the pattern
+requires; each candidate trace is then reconstructed from its indexed pairs and
+validated against the full pattern with the CEP engine.
+"""
 import time
 from siesta.core.logger import timed
 from siesta.core.sparkManager import get_spark_session
@@ -17,23 +24,37 @@ pattern = ""
 
 
 def detect(pattern: str, config: Dict[str, Any], metadata: MetaData):
+    """Return the traces that match a pattern, with the positions of the matched events.
+
+    Args:
+        pattern: SeQL pattern to detect.
+        config: Query configuration (currently unused).
+        metadata: Metadata of the log, used to locate the pairs index.
+
+    Returns:
+        A list of ``(trace_id, positions)`` tuples, one per matching trace,
+        where ``positions`` holds the trace positions of the events of the
+        first match found by the CEP engine. Traces without any match are
+        excluded.
+    """
     storage = get_storage_manager()
 
-    # lf optimizer
-    # Keep the full list: RespondedPair equality ignores branch_id, so a set
-    # would drop a pair that occurs in several OR-branches from all but one.
+    # Pair-based pruning (lf optimizer).
+    # The full list is kept because RespondedPair equality ignores branch_id;
+    # a set would retain a pair that occurs in several OR-branches for only
+    # one of them.
     pair_branches = extract_responded_pairs(pattern)
     n_branches = len(extract_siesta_pairs(pattern))
 
     branch_required: dict[int, set[tuple[str, str]]] = {}
     for rp in pair_branches:
         if rp.source_quantifier == SeqlQuantifier.STAR or rp.target_quantifier == SeqlQuantifier.STAR:
-            continue  # STAR-involved pairs are optional -> skip for pruning
+            continue  # Pairs involving a STAR quantifier are optional and cannot be used for pruning.
         branch_required.setdefault(rp.branch_id, set()).add(
             (rp.source.label, rp.target.label)
         )
 
-    # All responded pairs (including STAR) needed for data fetch
+    # All responded pairs, including optional ones, are needed to fetch the trace data.
     all_responded = set(
         (rp.source.label, rp.target.label, rp.branch_id) for rp in pair_branches
     )
@@ -48,9 +69,10 @@ def detect(pattern: str, config: Dict[str, Any], metadata: MetaData):
 
     tagged_df = index_table.where(all_pred)
 
-    # Per branch pruning.  A branch without required pairs (a single positive
+    # Per-branch pruning. A branch without required pairs (a single positive
     # activity, or only optional ones) admits any trace with retrieved data,
-    # so pruning is only possible when every branch has required pairs.
+    # so pruning is applied only when every branch has required pairs. A trace
+    # is kept for a branch if it contains every required pair of that branch.
     branch_pruned_dfs = []
     can_prune = all(branch_required.get(bid) for bid in range(n_branches))
     for bid, required_2d in (branch_required.items() if can_prune else []):
@@ -67,7 +89,7 @@ def detect(pattern: str, config: Dict[str, Any], metadata: MetaData):
         branch_pruned_dfs.append(branch_pruned)
 
     if not branch_pruned_dfs:
-        # Some branch has no required pairs -> every trace with matching data qualifies
+        # Some branch has no required pairs, so every trace with retrieved data qualifies.
         pruned_trace_ids = tagged_df.select("trace_id").distinct()
     elif len(branch_pruned_dfs) == 1:
         pruned_trace_ids = branch_pruned_dfs[0].distinct()
@@ -95,10 +117,11 @@ def detect(pattern: str, config: Dict[str, Any], metadata: MetaData):
         ))
 
     def validate_trace(trace_id_rows):
+        """Rebuild a trace from its indexed pairs and return the positions matched by the pattern."""
         trace_id, rows = trace_id_rows
         rows = list(rows)
 
-        # Reconstruct event list (same logic as mine_trace)
+        # Reconstruct the event list, deduplicated by position, as in mine_trace.
         seen_positions = {}
         for r in rows:
             for side in [("source", "source_position", "source_timestamp", "source_attributes"),
@@ -130,25 +153,32 @@ def detect(pattern: str, config: Dict[str, Any], metadata: MetaData):
 
 
 def build_exact_pair_predicate(pairs_2d: set[tuple[str, str]]):
+    """Build a Spark filter predicate that matches exactly the given (source, target) pairs.
+
+    The predicate is applied to DataFrames with the columns ``source`` and
+    ``target`` (e.g. the pairs index or the Count table). It avoids the
+    cross-product false positives of
+    ``col("source").isin(sources) & col("target").isin(targets)``, which would
+    admit (A, D) even if only (A, C) and (B, D) are valid.
+
+    The allowed targets are grouped per source and one clause is emitted per
+    source, e.g. ``(source == A AND target IN {C}) OR (source == B AND target
+    IN {D})``. This is equivalent to an exact-pair membership check without a
+    join.
+
+    The WILDCARD (``*``) on either side matches any label: ``(*, B)`` becomes
+    ``target == B`` and ``(B, *)`` becomes ``source == B``; ``(*, *)`` matches
+    every row.
+
+    Args:
+        pairs_2d: Set of ``(source, target)`` activity labels.
+
+    Returns:
+        A boolean Column expression. If ``pairs_2d`` is empty, the predicate
+        matches no row.
     """
-    Builds a Spark filter predicate that matches EXACT (source, target) pairs.
-
-    Input schema:  pairs_2d  - set of (source: str, target: str)
-    Applied to df schema:  source: str, target: str, trace_id: str, ...
-
-    Avoids the cross-product false-positive problem of:
-        col("source").isin(sources) & col("target").isin(targets)
-    which would admit (A, D) even if only (A, C) and (B, D) are valid.
-
-    Strategy: group all allowed targets per source, then emit one clause per
-    source:  (source == A AND target IN {C}) OR (source == B AND target IN {D})
-    This is equivalent to an exact-pair membership check without a join.
-
-    WILDCARD ("*") on either side matches any label:
-    (*, B) -> target == B,  (B, *) -> source == B.
-    """
-    # Group all allowed targets by their source activity
-    # e.g. {(A,C),(A,D),(B,E)} -> {A: {C,D}, B: {E}}
+    # Group the allowed targets by source activity,
+    # e.g. {(A,C),(A,D),(B,E)} -> {A: {C,D}, B: {E}}.
     by_source: dict[str, set[str]] = {}
     any_target: set[str] = set()   # (s, *)
     any_source: set[str] = set()   # (*, t)
@@ -162,7 +192,8 @@ def build_exact_pair_predicate(pairs_2d: set[tuple[str, str]]):
         else:
             by_source.setdefault(s, set()).add(t)
 
-    # One conjunctive clause per source: (source == s AND target IN allowed_targets)
+    # One conjunctive clause per source; sources already covered by a (s, *)
+    # pair are omitted because the wildcard clause subsumes them.
     clauses = [
         (F.col("source") == s) & F.col("target").isin(list(targets))
         for s, targets in by_source.items()
@@ -172,14 +203,29 @@ def build_exact_pair_predicate(pairs_2d: set[tuple[str, str]]):
         clauses.append(F.col("source").isin(sorted(any_target)))
     if any_source:
         clauses.append(F.col("target").isin(sorted(any_source)))
-    # If no pairs were provided, nothing should match
+    # An empty pair set matches no row.
     if not clauses:
         return F.lit(False)
-    # OR all clauses together: a row matches if it satisfies any (source, targets) group
+    # A row matches if it satisfies any of the clauses.
     return reduce(lambda a, b: a | b, clauses)
 
 
 def process_detection_query(config: Dict[str, Any], metadata: MetaData):
+    """Run a detection query and return the matching traces.
+
+    Args:
+        config: Query configuration; the pattern is read from
+            ``config["query"]["pattern"]`` and the minimum support from
+            ``config["support_threshold"]`` (default 0.0).
+        metadata: Metadata of the log, including its trace count.
+
+    Returns:
+        A dictionary with the status ``code``, the number of detected traces
+        (``total``), the pattern ``support``, the list of ``detected`` traces
+        (each with ``trace_id``, ``support`` and ``positions``) and the
+        execution ``time`` in seconds. If the support is below the threshold,
+        the list of detected traces is empty.
+    """
     new_pattern = config.get("query", {}).get("pattern", "")
     support_threshold = config.get("support_threshold", 0.0)
 

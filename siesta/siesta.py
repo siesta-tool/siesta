@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
-'''
-Before first execution: run install_dependencies.py to set up the environment.
-    python3 install_dependencies.py
+"""Command-line entry point of the Siesta framework.
 
+Without a module name, the API server is started; with a module name, that module is run once
+from the command line. The dependencies must be installed before the first run::
 
-Example usage:
-# Run API server (default config)
+    python3 siesta/install_dependencies.py
+
+Examples (from the repository root)::
+
+    # Start the API server with the default configuration.
     python3 main.py
 
-# Run API server with specific config
+    # Start the API server with a given system configuration.
     python3 main.py --config config/siesta.config.json
 
-# Run a specific module (CLI mode)
-    python3 main.py --config config/preprocess.config.json preprocess
-'''
+    # Run a single module from the command line.
+    python3 main.py --config config/siesta.config.json indexer --index_config config/index.config.json
+
+    # Show or change the system configuration.
+    python3 main.py system --schema
+    python3 main.py system --set max_concurrent_tasks=4
+"""
 
 import sys;from pathlib import Path;sys.path.insert(0, str(Path(__file__).parent.parent))
 from siesta.core.app import Siesta
@@ -28,21 +35,23 @@ logging.getLogger('log4j').setLevel(logging.ERROR)
 
 
 def main(args):
-    # Check if running in CLI mode (module name provided) or API mode
-    if not args or (len(args) >= 1 and args[0].startswith('--')):
-        # API mode: no module name, or only flags
-        parser = argparse.ArgumentParser(description="Siesta Framework - API Mode")
-        parser.add_argument('--config', type=str, help='Path to system configuration JSON file (otherwise, using default)', required=False)
-        parsed_args = parser.parse_args(args)
-        
-        # Create Siesta instance with optional config
-        config_path = parsed_args.config if parsed_args.config else None
-        app = Siesta(config_path=config_path)
-        app.startup()
-        router.startup(app)
-    else:
-        # CLI mode: module name provided
-        app = Siesta.with_args(args)
+    """Run a module if a module name is given (before or after ``--config``), or start the API server otherwise.
+
+    Args:
+        args: The command-line arguments, excluding the program name.
+    """
+    parser = argparse.ArgumentParser(description="Siesta Framework - API Mode")
+    parser.add_argument('--config', type=str, help='Path to system configuration JSON file (otherwise, using default)', required=False)
+    parsed_args, rest = parser.parse_known_args(args)
+
+    if rest and not rest[0].startswith('-'):
+        Siesta.with_args(args)
+        return
+    parser.parse_args(args)  # Rejects any argument other than --config in API mode.
+
+    app = Siesta(config_path=parsed_args.config)
+    app.startup()
+    router.startup(app)
 
 if __name__ == "__main__":
     main(sys.argv[1:])

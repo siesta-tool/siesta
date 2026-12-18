@@ -1,3 +1,11 @@
+"""Discriminative n-gram analysis between two labelled groups of traces.
+
+The module extracts consecutive activity n-grams from an event log, scores each
+n-gram by how strongly it separates targeted traces (label 1) from non-targeted
+traces (label 0), exports the scored n-grams to CSV or JSON, and renders them as
+an interactive vis-network HTML graph. It can also be executed as a script to
+render a network from a previously exported CSV file.
+"""
 import sys
 import json
 import re
@@ -17,62 +25,63 @@ logger = logging.getLogger(__name__)
 
 
 def discover_ngrams(events: DataFrame, trace_labels: DataFrame, n: int = 2) -> DataFrame:
-    """
-    Discover consecutive activity n-tuples that discriminate between
-    targeted traces (label=1) and non-targeted traces (label=0).
+    """Discover consecutive activity n-grams that discriminate between trace groups.
 
-    Parameters
-    ----------
-    events : pyspark.sql.DataFrame
-        Must contain columns: "activity", "trace_id", "start_timestamp".
-    trace_labels : pyspark.sql.DataFrame
-        Must contain columns: "trace_id", "label" (1 = targeted, 0 = non-targeted).
-    n : int, default 2
-        Length of the consecutive activity tuples to extract.
+    The groups are the targeted traces (label 1) and the non-targeted traces
+    (label 0). Every count refers to distinct traces, not to occurrences: an
+    n-gram that occurs several times in one trace contributes one to the count
+    of that trace's label. Each activity is labelled by concatenating its name
+    with the ``DISPLAY_NAME`` attribute, separated by a space.
 
-    Returns
-    -------
-    pyspark.sql.DataFrame with columns:
-        ngram          : str   - human-readable, e.g. "A -> B -> C"
-        count_1        : int   - distinct label-1 traces containing this n-gram
-        count_0        : int   - distinct label-0 traces containing this n-gram
-        balance        : float - in [-1, 1]
-                                 (count_1/total_1) - (count_0/total_0)
-                                 +1 -> n-gram appears in ALL label-1 and NO label-0 traces
-                                 -1 -> n-gram appears in ALL label-0 and NO label-1 traces
-                                  0 -> equal relative coverage in both groups
-        confidence_1   : float - in [0, 1]
-                                 count_1 / (count_1 + count_0)
-                                 P(label_1 | ngram present) - purity toward label-1.
-                                  1 -> every trace containing this n-gram is label-1
-                                  0 -> every trace containing this n-gram is label-0
-                                0.5 -> n-gram is equally split between both groups
-        confidence_0   : float - in [0, 1]
-                                 count_0 / (count_0 + count_1)
-                                 P(label_0 | ngram present) - purity toward label-0.
-                                  1 -> every trace containing this n-gram is label-0
-                                  0 -> every trace containing this n-gram is label-1
-        support_1      : float - in [0, 1]
-                                 count_1 / total_1
-                                 P(ngram | label_1) - fraction of label-1 traces
-                                 that contain this n-gram.
-        support_0      : float - in [0, 1]
-                                 count_0 / total_0
-                                 P(ngram | label_0) - fraction of label-0 traces
-                                 that contain this n-gram.
-        support        : float - in [0, 1]
-                                 (count_1 + count_0) / (total_1 + total_0)
-                                 Global frequency of the n-gram across ALL traces,
-                                 regardless of label.  High support = common pattern.
-        direction      : str   - "label_1" if balance > 0,
-                                 "label_0" if balance < 0,
-                                 "neutral"  if balance == 0
+    Args:
+        events: Event DataFrame with the columns ``activity``, ``trace_id``,
+            ``start_timestamp`` and ``attributes`` (a map from which
+            ``DISPLAY_NAME`` is read).
+        trace_labels: DataFrame with the columns ``trace_id`` and ``label``
+            (1 = targeted, 0 = non-targeted). Traces absent from this
+            DataFrame are ignored.
+        n: Length of the consecutive activity sequences to extract.
+
+    Returns:
+        A DataFrame ordered by descending ``|balance|`` with the columns below,
+        where ``total_1`` and ``total_0`` are the number of traces per label
+        (each replaced by 1 when the label has no traces):
+
+        - ``ngram`` (str): Human-readable form, e.g. ``"A -> B -> C"``.
+        - ``count_1`` (int): Number of label-1 traces containing the n-gram.
+        - ``count_0`` (int): Number of label-0 traces containing the n-gram.
+        - ``balance`` (float, in [-1, 1]):
+          ``(count_1 / total_1) - (count_0 / total_0)``. A value of +1 means
+          the n-gram occurs in all label-1 traces and in no label-0 trace; -1
+          means the converse; 0 means equal relative coverage in both groups.
+        - ``confidence_1`` (float, in [0, 1]):
+          ``count_1 / (count_1 + count_0)``, i.e. P(label 1 | n-gram present),
+          the purity towards label 1. A value of 1 means every trace
+          containing the n-gram is a label-1 trace, 0 means every such trace
+          is a label-0 trace, and 0.5 means an equal split.
+        - ``confidence_0`` (float, in [0, 1]):
+          ``count_0 / (count_0 + count_1)``, i.e. P(label 0 | n-gram present),
+          the purity towards label 0 (the complement of ``confidence_1``).
+        - ``support_1`` (float, in [0, 1]): ``count_1 / total_1``, i.e.
+          P(n-gram | label 1), the fraction of label-1 traces containing the
+          n-gram.
+        - ``support_0`` (float, in [0, 1]): ``count_0 / total_0``, i.e.
+          P(n-gram | label 0), the fraction of label-0 traces containing the
+          n-gram.
+        - ``support`` (float, in [0, 1]):
+          ``(count_1 + count_0) / (total_1 + total_0)``, the global frequency
+          of the n-gram across all traces regardless of label. High support
+          indicates a common pattern.
+        - ``direction`` (str): ``"label_1"`` if balance > 0, ``"label_0"`` if
+          balance < 0, and ``"neutral"`` if balance == 0.
+        - ``ngram_str`` (str): The n-gram with activities joined by ``"|||"``,
+          retained as an unambiguous internal key.
     """
 
     # ------------------------------------------------------------------ #
-    # Step 1 - count total traces per label
+    # Step 1: Trace Counts per Label
     # ------------------------------------------------------------------ #
-    # Total traces per label - needed to normalize balance, confidence_0, and support
+    # The per-label totals normalise the balance and support measures.
     label_counts = (
         trace_labels
         .groupBy("label")
@@ -80,13 +89,15 @@ def discover_ngrams(events: DataFrame, trace_labels: DataFrame, n: int = 2) -> D
     )
     total_1_row = label_counts.filter(F.col("label") == 1).first()
     total_0_row = label_counts.filter(F.col("label") == 0).first()
-    total_1 = total_1_row["total"] if total_1_row else 1   # avoid division by zero
+    total_1 = total_1_row["total"] if total_1_row else 1   # Avoids division by zero for an empty label.
     total_0 = total_0_row["total"] if total_0_row else 1
     total_all = total_1 + total_0
 
     # ------------------------------------------------------------------ #
-    # Step 2 - collect ordered activity sequences per trace
+    # Step 2: Ordered Activity Sequences per Trace
     # ------------------------------------------------------------------ #
+    # The collect_list aggregate does not guarantee order, so each activity is
+    # collected together with its rank and the array is re-sorted by rank.
     window_spec = Window.partitionBy("trace_id").orderBy("start_timestamp")
 
     activity_sequences = (
@@ -120,12 +131,13 @@ def discover_ngrams(events: DataFrame, trace_labels: DataFrame, n: int = 2) -> D
     )
 
     # ------------------------------------------------------------------ #
-    # Step 3 - extract n-grams
+    # Step 3: N-gram Extraction
     # ------------------------------------------------------------------ #
     ngram_schema = ArrayType(ArrayType(StringType()))
 
     @F.udf(returnType=ngram_schema)
     def extract_ngrams_udf(activities: list, size: int) -> list:
+        """Return all contiguous windows of ``size`` activities, or an empty list."""
         if activities is None or len(activities) < size:
             return []
         return [activities[i: i + size] for i in range(len(activities) - size + 1)]
@@ -136,11 +148,11 @@ def discover_ngrams(events: DataFrame, trace_labels: DataFrame, n: int = 2) -> D
         .withColumn("ngram", F.explode("ngrams"))
         .withColumn("ngram_str", F.concat_ws("|||", F.col("ngram")))
         .select("trace_id", "label", "ngram_str")
-        .distinct()   # one row per (trace, ngram) - counts traces, not occurrences
+        .distinct()   # One row per (trace, n-gram), so that traces are counted rather than occurrences.
     )
 
     # ------------------------------------------------------------------ #
-    # Step 4 - compute balance, confidence_1, confidence_0, and support
+    # Step 4: Balance, Confidence and Support Measures
     # ------------------------------------------------------------------ #
     balance_df = (
         ngrams_df
@@ -149,50 +161,50 @@ def discover_ngrams(events: DataFrame, trace_labels: DataFrame, n: int = 2) -> D
             F.sum(F.when(F.col("label") == 1, 1).otherwise(0)).alias("count_1"),
             F.sum(F.when(F.col("label") == 0, 1).otherwise(0)).alias("count_0"),
         )
-        # balance: normalised coverage difference
-        #   (count_1 / total_1) - (count_0 / total_0)  ->  [-1, 1]
-        #   +1 = in ALL label-1 traces  and  NO  label-0 traces
-        #   -1 = in ALL label-0 traces  and  NO  label-1 traces
+        # Balance: normalised coverage difference,
+        #   (count_1 / total_1) - (count_0 / total_0), in [-1, 1].
+        #   +1 means present in all label-1 traces and in no label-0 trace.
+        #   -1 means present in all label-0 traces and in no label-1 trace.
         .withColumn(
             "balance",
             (F.col("count_1") / F.lit(total_1)) - (F.col("count_0") / F.lit(total_0))
         )
-        # confidence_1: P(label_1 | ngram present) - purity toward label-1
-        #   count_1 / (count_1 + count_0)  ->  [0, 1]
-        #   1.0 = every trace containing this n-gram is label-1
-        #   0.0 = every trace containing this n-gram is label-0
+        # confidence_1: P(label 1 | n-gram present), the purity towards label 1,
+        #   count_1 / (count_1 + count_0), in [0, 1].
+        #   1.0 means every trace containing the n-gram is a label-1 trace.
+        #   0.0 means every trace containing the n-gram is a label-0 trace.
         .withColumn(
             "confidence_1",
             F.col("count_1") / (F.col("count_1") + F.col("count_0"))
         )
-        # confidence_0: P(label_0 | ngram present) - purity toward label-0
-        #   count_0 / (count_0 + count_1)  ->  [0, 1]
-        #   1.0 = every trace containing this n-gram is label-0
-        #   0.0 = every trace containing this n-gram is label-1
+        # confidence_0: P(label 0 | n-gram present), the purity towards label 0,
+        #   count_0 / (count_0 + count_1), in [0, 1].
+        #   1.0 means every trace containing the n-gram is a label-0 trace.
+        #   0.0 means every trace containing the n-gram is a label-1 trace.
         .withColumn(
             "confidence_0",
             F.col("count_0") / (F.col("count_0") + F.col("count_1"))
         )
-        # support_1: P(ngram | label_1) - fraction of label-1 traces containing this n-gram
-        #   count_1 / total_1  ->  [0, 1]
-        #   1.0 = n-gram appears in every label-1 trace
-        #   0.0 = n-gram never appears in any label-1 trace
+        # support_1: P(n-gram | label 1), the fraction of label-1 traces that
+        #   contain the n-gram, count_1 / total_1, in [0, 1].
+        #   1.0 means the n-gram occurs in every label-1 trace.
+        #   0.0 means the n-gram occurs in no label-1 trace.
         .withColumn(
             "support_1",
             F.col("count_1") / F.lit(total_1)
         )
-        # support_0: P(ngram | label_0) - fraction of label-0 traces containing this n-gram
-        #   count_0 / total_0  ->  [0, 1]
-        #   1.0 = n-gram appears in every label-0 trace
-        #   0.0 = n-gram never appears in any label-0 trace
+        # support_0: P(n-gram | label 0), the fraction of label-0 traces that
+        #   contain the n-gram, count_0 / total_0, in [0, 1].
+        #   1.0 means the n-gram occurs in every label-0 trace.
+        #   0.0 means the n-gram occurs in no label-0 trace.
         .withColumn(
             "support_0",
             F.col("count_0") / F.lit(total_0)
         )
-        # support: global frequency across ALL traces, regardless of label
-        #   (count_1 + count_0) / (total_1 + total_0)  ->  [0, 1]
-        #   1.0 = n-gram appears in every trace
-        #   0.0 = n-gram appears in no trace
+        # support: global frequency across all traces regardless of label,
+        #   (count_1 + count_0) / (total_1 + total_0), in [0, 1].
+        #   1.0 means the n-gram occurs in every trace.
+        #   0.0 means the n-gram occurs in no trace.
         .withColumn(
             "support",
             (F.col("count_1") + F.col("count_0")) / F.lit(total_all)
@@ -223,57 +235,64 @@ def save_ngram_results(
     balance_threshold: float = None,
     balance_filter: str = None,
     confidence_1_threshold: float = None,
-    confidence_1_filter: str = None,        # "gt", "lt", "gte", "lte"
+    confidence_1_filter: str = None,        # One of "gt", "lt", "gte", "lte".
     confidence_0_threshold: float = None,
-    confidence_0_filter: str = None,      # "gt", "lt", "gte", "lte"
+    confidence_0_filter: str = None,      # One of "gt", "lt", "gte", "lte".
     support_threshold: float = None,
-    support_filter: str = None,           # "gt", "lt", "gte", "lte"
+    support_filter: str = None,           # One of "gt", "lt", "gte", "lte".
 ) -> None:
-    """
-    Streams results from Spark to the driver's local filesystem
-    partition-by-partition using toLocalIterator().
+    """Filter the n-gram results and write them to a file on the driver.
 
-    Parameters
-    ----------
-    balance_df : DataFrame
-        Direct output of discover_ngrams.
-    output_path : str
-        Local path on the driver (e.g. "/home/user/results/ngrams.csv").
-    fmt : str
-        "csv" or "json".
-    direction : str, optional
-        Filter rows by direction. One of: "label_1", "label_0", "neutral".
-    balance_threshold : float, optional
-        Value to filter balance against. Required if balance_filter is set.
-    balance_filter : str, optional
-        Comparison operator for balance filtering. One of:
-            "gt"     -> balance >  threshold
-            "lt"     -> balance <  threshold
-            "gte"    -> balance >= threshold
-            "lte"    -> balance <= threshold
-            "abs_gt" -> |balance| >  threshold
-            "abs_lt" -> |balance| <  threshold
-    confidence_1_threshold : float, optional
-        Value to filter confidence_1 (label-1 purity) against.
-        Required if confidence_1_filter is set.
-    confidence_1_filter : str, optional
-        Comparison operator for confidence_1 filtering. One of: "gt", "lt", "gte", "lte".
-        Example: confidence_1_threshold=0.8, confidence_1_filter="gt"
-            -> only n-grams where 80%+ of containing traces are label-1.
-    confidence_0_threshold : float, optional
-        Value to filter confidence_0 (label-0 recall) against.
-        Required if confidence_0_filter is set.
-    confidence_0_filter : str, optional
-        Comparison operator for confidence_0 filtering. One of: "gt", "lt", "gte", "lte".
-        Example: confidence_0_threshold=0.5, confidence_0_filter="gt"
-            -> only n-grams present in more than 50% of label-0 traces.
-    support_threshold : float, optional
-        Value to filter support (overall frequency) against.
-        Required if support_filter is set.
-    support_filter : str, optional
-        Comparison operator for support filtering. One of: "gt", "lt", "gte", "lte".
-        Example: support_threshold=0.1, support_filter="gt"
-            -> only n-grams that appear in more than 10% of all traces.
+    The filters are applied on the cluster; the remaining rows are then
+    streamed to the driver's local filesystem one partition at a time via
+    ``toLocalIterator()``, so the full result never has to fit in driver
+    memory at once. All filters that are set are combined conjunctively.
+
+    Args:
+        balance_df: DataFrame returned by :func:`discover_ngrams`.
+        output_path: Local path on the driver, e.g.
+            ``"/home/user/results/ngrams.csv"``. Missing parent directories
+            are created.
+        fmt: Output format, ``"csv"`` or ``"json"`` (case-insensitive). JSON
+            output is a single array of objects.
+        direction: If set, keep only rows with this direction:
+            ``"label_1"``, ``"label_0"`` or ``"neutral"``.
+        balance_threshold: Value against which ``balance`` is compared.
+            Required if ``balance_filter`` is set.
+        balance_filter: Comparison operator for ``balance``:
+
+            - ``"gt"``: balance > threshold.
+            - ``"lt"``: balance < threshold.
+            - ``"gte"``: balance >= threshold.
+            - ``"lte"``: balance <= threshold.
+            - ``"abs_gt"``: |balance| > threshold.
+            - ``"abs_lt"``: |balance| < threshold.
+        confidence_1_threshold: Value against which ``confidence_1`` (the
+            purity towards label 1) is compared. Required if
+            ``confidence_1_filter`` is set.
+        confidence_1_filter: Comparison operator for ``confidence_1``: one of
+            ``"gt"``, ``"lt"``, ``"gte"``, ``"lte"``. For example,
+            ``confidence_1_threshold=0.8`` with ``confidence_1_filter="gt"``
+            keeps only n-grams for which more than 80% of the containing
+            traces are label-1 traces.
+        confidence_0_threshold: Value against which ``confidence_0`` (the
+            purity towards label 0) is compared. Required if
+            ``confidence_0_filter`` is set.
+        confidence_0_filter: Comparison operator for ``confidence_0``: one of
+            ``"gt"``, ``"lt"``, ``"gte"``, ``"lte"``. For example,
+            ``confidence_0_threshold=0.5`` with ``confidence_0_filter="gt"``
+            keeps only n-grams for which more than 50% of the containing
+            traces are label-0 traces.
+        support_threshold: Value against which ``support`` (the global
+            frequency) is compared. Required if ``support_filter`` is set.
+        support_filter: Comparison operator for ``support``: one of ``"gt"``,
+            ``"lt"``, ``"gte"``, ``"lte"``. For example,
+            ``support_threshold=0.1`` with ``support_filter="gt"`` keeps only
+            n-grams that occur in more than 10% of all traces.
+
+    Raises:
+        ValueError: If the format, a filter operator or the direction is
+            invalid, or if a filter operator is given without its threshold.
     """
     fmt = fmt.lower()
     if fmt not in ("csv", "json"):
@@ -306,7 +325,7 @@ def save_ngram_results(
         raise ValueError(f"Invalid direction '{direction}'. Choose from: 'label_1', 'label_0', 'neutral'.")
 
     # ------------------------------------------------------------------ #
-    # Apply filters - pushed into the DAG, executed on cluster
+    # Filters (added to the query plan and executed on the cluster)
     # ------------------------------------------------------------------ #
     fields = ["ngram", "count_1", "count_0", "balance", "confidence_1", "confidence_0", "support_1", "support_0", "support", "direction"]
     write_df = balance_df.select(*fields)
@@ -353,7 +372,7 @@ def save_ngram_results(
         write_df = write_df.filter(support_ops[support_filter])
 
     # ------------------------------------------------------------------ #
-    # Stream partition-by-partition to driver local file
+    # Partition-wise Streaming to a Local File on the Driver
     # ------------------------------------------------------------------ #
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
 
@@ -379,12 +398,29 @@ def save_ngram_results(
 
 
 def create_network(input: str | pd.DataFrame | DataFrame) -> str:
-    """
-    Creates an interactive n-gram network visualisation as an HTML string.
-        Parameters:
-            input: Path to the input CSV file, or a pandas/Spark DataFrame containing the n-gram data.
-        Returns:
-            A string containing the complete HTML for the visualisation.
+    """Render the n-gram results as an interactive vis-network HTML page.
+
+    Each n-gram ``A -> B -> C`` contributes the edges ``(A, B)`` and
+    ``(B, C)``. Edge statistics are aggregated per (source, target, direction)
+    and averaged over the contributing n-grams. The visual encoding is:
+    edge colour by direction, edge opacity by |balance| (dashed below 0.3),
+    edge width by ``confidence_1``, and node size by the maximum global
+    support of any incident edge. The page provides client-side filters on
+    every measure and on the direction.
+
+    Args:
+        input: Path to a CSV file written by :func:`save_ngram_results`, or a
+            pandas or Spark DataFrame with the same columns. The columns
+            ``confidence_0``, ``support_1``, ``support_0`` and ``support``
+            are optional for compatibility with older exports and default to
+            NaN (treated as 0) when absent.
+
+    Returns:
+        The complete HTML document as a string. The n-gram length is
+        inferred from the first row.
+
+    Raises:
+        ValueError: If ``input`` is of an unsupported type.
     """
     if isinstance(input, str):
         df = pd.read_csv(input)
@@ -399,7 +435,8 @@ def create_network(input: str | pd.DataFrame | DataFrame) -> str:
     df["ngram"]     = df["ngram"].astype(str).str.strip()
     df["direction"] = df["direction"].astype(str).str.strip()
 
-    # Back-compat: if old CSV is missing the new columns, synthesise them
+    # Exports produced by older versions lack these columns; they are added as
+    # NaN so that the rendering below does not depend on the export version.
     for col, default in [
         ("confidence_0", float("nan")),
         ("support_1",    float("nan")),
@@ -411,12 +448,14 @@ def create_network(input: str | pd.DataFrame | DataFrame) -> str:
             print(f"[warn] Column '{col}' not found in CSV - defaulting to NaN. "
                     f"Re-run discover_ngrams() to get real values.")
 
-    # ── Auto-detect gram length ───────────────────────────────────────────────────
+    # ── N-gram Length Detection ───────────────────────────────────────────────────
     sample_ngram = df["ngram"].dropna().iloc[0]
     gram_length  = sample_ngram.count(" -> ") + 1
     print(f"[info] Detected n-gram length: {gram_length}  (n={gram_length})")
 
-    # ── Direction palette ─────────────────────────────────────────────────────────
+    # ── Direction Palette ─────────────────────────────────────────────────────────
+    # Directions other than the three standard ones receive a colour from the
+    # fallback list.
     DIRECTION_PALETTE = {
         "label_0": {"edge": "#4C9BE8", "highlight": "#1a6fc4", "name": "Label 0"},
         "label_1": {"edge": "#F4845F", "highlight": "#c94c1e", "name": "Label 1"},
@@ -433,9 +472,9 @@ def create_network(input: str | pd.DataFrame | DataFrame) -> str:
             c = FALLBACK_COLORS[i % len(FALLBACK_COLORS)]
             DIRECTION_PALETTE[d] = {"edge": c, "highlight": c, "name": d}
 
-    # ── Parse ngrams -> edges ──────────────────────────────────────────────────────
-    # Each row:  A -> B -> C  produces edges  (A,B) and (B,C)
-    # Stats are accumulated per (from_node, to_node, direction).
+    # ── Conversion of N-grams to Edges ─────────────────────────────────────────────
+    # Each row A -> B -> C produces the edges (A, B) and (B, C). Statistics are
+    # accumulated per (source node, target node, direction).
 
     edge_stats: dict = defaultdict(lambda: {
         "count_1": 0, "count_0": 0,
@@ -448,16 +487,18 @@ def create_network(input: str | pd.DataFrame | DataFrame) -> str:
         "rows": 0,
     })
 
-    nodes_seen: dict       = {}    # full_label -> node_id
-    node_support_max: dict = {}    # full_label -> max support seen on any incident edge
+    nodes_seen: dict       = {}    # Maps the full activity label to its node id.
+    node_support_max: dict = {}    # Maps the full activity label to the maximum support of any incident edge.
 
     def get_node_id(label: str) -> int:
+        """Return the node id for ``label``, registering the node on first use."""
         if label not in nodes_seen:
             nodes_seen[label] = len(nodes_seen)
             node_support_max[label] = 0.0
         return nodes_seen[label]
 
     def safe_float(val) -> float:
+        """Convert ``val`` to float, mapping NaN and unconvertible values to 0.0."""
         try:
             v = float(val)
             return 0.0 if math.isnan(v) else v
@@ -465,7 +506,13 @@ def create_network(input: str | pd.DataFrame | DataFrame) -> str:
             return 0.0
 
     def short_label(full: str) -> str:
-        """Compact 2-line label: activity ID on line 1, short name on line 2."""
+        """Return a compact node label.
+
+        Labels of the form ``ACTIVITY_<n>``, ``START`` or ``END`` followed by a
+        name are split into two lines (identifier, then the name truncated to
+        20 characters plus an ellipsis if longer than 22). Other labels are
+        truncated in the same way on a single line.
+        """
         m = re.match(r"(ACTIVITY_\d+|END|START)\s*(.*)", full)
         if m:
             act_id   = m.group(1)
@@ -493,7 +540,7 @@ def create_network(input: str | pd.DataFrame | DataFrame) -> str:
         for i in range(len(steps) - 1):
             src, tgt = steps[i], steps[i + 1]
             get_node_id(src); get_node_id(tgt)
-            # Track max support per node (drives node size)
+            # The maximum support per node determines the node size.
             node_support_max[src] = max(node_support_max[src], support)
             node_support_max[tgt] = max(node_support_max[tgt], support)
 
@@ -509,16 +556,19 @@ def create_network(input: str | pd.DataFrame | DataFrame) -> str:
             s["support_sum"]      += support
             s["rows"]             += 1
 
-    # ── Build vis-network data ────────────────────────────────────────────────────
+    # ── vis-network Data ──────────────────────────────────────────────────────────
 
     # -- Nodes --
-    # Node size ->  max support of any connected edge  (mapped to 20-55 px)
+    # The node size is derived from the maximum support of any incident edge,
+    # normalised by the largest such value and mapped linearly to 20-55 px; it
+    # is applied as the minimum node width (the maximum width is 20 px more).
     max_supp = max(node_support_max.values()) if node_support_max else 1.0
     max_supp = max_supp if max_supp > 0 else 1.0
 
     def node_size(label: str) -> int:
+        """Return the minimum node width in pixels (20-55) derived from its maximum support."""
         raw = node_support_max.get(label, 0.0) / max_supp
-        return int(20 + raw * 35)   # 20 - 55 px
+        return int(20 + raw * 35)
 
     vis_nodes = []
     for label, nid in nodes_seen.items():
@@ -545,7 +595,9 @@ def create_network(input: str | pd.DataFrame | DataFrame) -> str:
     vis_edges = []
     eid = 0
 
-    # Detect bidirectional pairs for curve offsets
+    # Count the edges between each unordered node pair; pairs with more than
+    # one edge (opposite directions or several label directions) are drawn
+    # as curves with distinct offsets so that they do not overlap.
     pair_count: dict  = defaultdict(int)
     for (src, tgt, _) in edge_stats:
         pair = (min(nodes_seen[src], nodes_seen[tgt]),
@@ -569,11 +621,12 @@ def create_network(input: str | pd.DataFrame | DataFrame) -> str:
 
         palette  = DIRECTION_PALETTE[direction]
 
-        # Width: 1 px (conf=0) -> 8 px (conf=1)
+        # The edge width scales with confidence_1, from 1 px (0.0) to 8 px (1.0).
         width = max(1, round(avg_confidence_1 * 8))
 
-        # Curve offset for bidirectional edges
-        pair       = (min(src_id, tgt_id), max(src_id, tgt_id))
+        # Each additional edge between the same node pair receives a larger
+        # curve roundness.
+        pair     = (min(src_id, tgt_id), max(src_id, tgt_id))
         total_dir  = pair_count[pair]
         offset_idx = pair_offset[pair]
         pair_offset[pair] += 1
@@ -583,6 +636,7 @@ def create_network(input: str | pd.DataFrame | DataFrame) -> str:
             roundness = 0.15 + 0.15 * offset_idx
             smooth = {"type": "curvedCW", "roundness": roundness}
 
+        # Weakly discriminating edges (|balance| < 0.3) are dashed.
         dashes = abs_balance < 0.3
 
         title = (
@@ -613,7 +667,7 @@ def create_network(input: str | pd.DataFrame | DataFrame) -> str:
                 "opacity":   round(0.35 + 0.65 * abs_balance, 3),
             },
             "arrows": {"to": {"enabled": True, "scaleFactor": 0.7}},
-            # raw values for JS-side filtering
+            # Numeric values, rounded to four decimals, used by the client-side filters.
             "_direction":    direction,
             "_confidence_1": round(avg_confidence_1, 4),
             "_confidence_0": round(avg_confidence_0, 4),
@@ -624,21 +678,23 @@ def create_network(input: str | pd.DataFrame | DataFrame) -> str:
         })
         eid += 1
 
-    # ── Legend meta ───────────────────────────────────────────────────────────────
+    # ── Legend Metadata ───────────────────────────────────────────────────────────
     legend_items = [
         {"direction": d, "name": DIRECTION_PALETTE[d]["name"], "color": DIRECTION_PALETTE[d]["edge"]}
         for d in directions if d in DIRECTION_PALETTE
     ]
 
-    # ── Serialize ─────────────────────────────────────────────────────────────────
+    # ── Serialisation ─────────────────────────────────────────────────────────────
     nodes_json  = json.dumps(vis_nodes,    ensure_ascii=False, indent=2)
     edges_json  = json.dumps(vis_edges,    ensure_ascii=False, indent=2)
     legend_json = json.dumps(legend_items, ensure_ascii=False)
 
+    # The global-support slider is capped at the largest edge support, in
+    # percent; larger thresholds would hide every edge.
     support_values  = [e["_support"] for e in vis_edges if e["_support"] > 0]
     support_max_pct = int(max(support_values) * 100) if support_values else 100
 
-    # ── HTML ──────────────────────────────────────────────────────────────────────
+    # ── HTML Document ─────────────────────────────────────────────────────────────
     html = f"""<!DOCTYPE html>
     <html lang="en">
     <head>

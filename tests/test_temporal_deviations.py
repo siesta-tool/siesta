@@ -1,9 +1,12 @@
 """
-Tests for the new temporal-deviation-analysis capability
-(siesta.modules.analyser.temporal_deviations) - duration-based discriminating
-rules between groups of traces, reproducing the shape of the bank-scenario
-example from the spec: "manual review and credit reassessment within five
-minutes of each other correlates with rejection".
+Tests for temporal deviation analysis (``siesta.modules.analyser.temporal_deviations``),
+which derives duration-based rules that discriminate between groups of traces.
+
+The test data reproduces the structure of the bank scenario in the specification:
+"manual review and credit reassessment within five minutes of each other
+correlates with rejection".
+
+Requires MinIO at localhost:9000, because the ``siesta_app`` fixture is skipped otherwise.
 """
 import pytest
 
@@ -17,6 +20,7 @@ pytestmark = pytest.mark.usefixtures("siesta_app")
 
 
 def _event(trace_id, activity, position, start_timestamp, attributes=None):
+    """Return an event row as a dictionary that conforms to ``Event.get_schema()``."""
     return {
         "trace_id": trace_id, "activity": activity, "position": position,
         "start_timestamp": start_timestamp, "attributes": attributes or {},
@@ -24,22 +28,26 @@ def _event(trace_id, activity, position, start_timestamp, attributes=None):
 
 
 def _df(spark, rows):
+    """Return a DataFrame of the given event rows with the event schema."""
     return spark.createDataFrame(rows, schema=Event.get_schema())
 
 
 def _get_spark(siesta_app):
+    """Return the Spark session; the ``siesta_app`` argument ensures that it is initialised."""
     from siesta.core.sparkManager import get_spark_session
     return get_spark_session()
 
 
-REJECTED_GAPS = [100, 150, 250, 270]   # Manual Review -> Credit Reassessment, seconds
+REJECTED_GAPS = [100, 150, 250, 270]   # Gaps from ManualReview to CreditReassessment, in seconds.
 APPROVED_GAPS = [900, 1000, 1100, 1200]
 
 
 def _bank_scenario_events(spark):
-    """4 rejected traces where the gap between the two activities is small
-    (<=270s), 4 approved traces where it's large (>=900s) - a clean separation
-    with a gap in the distribution between 270s and 900s.
+    """Return a log of four rejected and four approved traces.
+
+    In the rejected traces the gap between ManualReview and CreditReassessment is
+    at most 270 s; in the approved traces it is at least 900 s. No gap lies between
+    270 s and 900 s, so the two groups are cleanly separated.
     """
     rows = []
     for i, gap in enumerate(REJECTED_GAPS):
@@ -79,16 +87,19 @@ class TestResolveCandidatePairs:
         pairs = _resolve_candidate_pairs(
             events_df, trace_count=8, activity_pairs=None, max_auto_pairs=50,
         )
-        # ManualReview -> CreditReassessment is directly-following in all 8 traces
-        # (support 1.0) - must appear among the auto-derived top pairs.
+        # CreditReassessment directly follows ManualReview in all eight traces
+        # (support 1.0), so the pair must be among the automatically derived pairs.
         assert ("ManualReview", "CreditReassessment") in pairs
 
 
 class TestComputeGaps:
 
     def test_min_gap_with_repeated_occurrences(self, siesta_app):
-        """S occurs twice, T occurs twice; valid (source-before-target) combos are
-        (S@0,T@1)=50s, (S@0,T@3)=200s, (S@2,T@3)=100s - minimum must be 50s."""
+        """The gap of a pair is the minimum over all source-before-target combinations.
+
+        S and T each occur twice. The valid combinations are (S@0, T@1) = 50 s,
+        (S@0, T@3) = 200 s and (S@2, T@3) = 100 s, so the gap is 50 s.
+        """
         spark = _get_spark(siesta_app)
         events_df = _df(spark, [
             _event("t1", "S", 0, 0),
@@ -104,7 +115,7 @@ class TestComputeGaps:
         spark = _get_spark(siesta_app)
         events_df = _df(spark, [
             _event("t1", "T", 0, 0),
-            _event("t1", "S", 1, 50),   # T occurs before S, not after
+            _event("t1", "S", 1, 50),   # T occurs only before S, so no S -> T gap exists.
         ])
         result = _compute_gaps(events_df, [("S", "T")]).collect()
         assert result == []
@@ -130,7 +141,7 @@ class TestComputeTemporalDeviations:
 
         assert best["source"] == "ManualReview"
         assert best["target"] == "CreditReassessment"
-        # Any threshold in [270, 900) perfectly separates the two groups.
+        # Every threshold in [270, 900) separates the two groups perfectly.
         assert 270 <= best["threshold_sec"] < 900
         assert best["balance"] == pytest.approx(1.0)
         assert best["confidence_1"] == pytest.approx(1.0)
@@ -148,7 +159,7 @@ class TestComputeTemporalDeviations:
             trace_labels=trace_labels,
             trace_count=8,
             activity_pairs=[["ManualReview", "CreditReassessment"]],
-            min_group_size=100,  # impossible to satisfy with 8 traces
+            min_group_size=100,  # Cannot be satisfied with eight traces.
         ).collect()
         assert result == []
 

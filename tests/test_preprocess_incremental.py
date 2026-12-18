@@ -1,5 +1,7 @@
 """
-Integration tests for incremental (multi-batch) Preprocessor behaviour.
+Integration tests for incremental (multi-batch) indexing.
+
+Requires MinIO at localhost:9000.
 
 Batch 1  (datasets/test_preprocess.csv)
   t1 : A -> B -> C            (3 events)
@@ -7,7 +9,7 @@ Batch 1  (datasets/test_preprocess.csv)
   t3 : B -> C -> D -> E       (4 events)
 
 Batch 2  (datasets/test_preprocess_batch2.csv)
-  t1 : ... -> D -> E          (extend existing trace)
+  t1 : ... -> D -> E          (extends an existing trace)
   t4 : C -> A -> B            (new trace)
 
 Combined state after both batches
@@ -17,11 +19,11 @@ Combined state after both batches
   t4 : C -> A -> B            (3 events, C(3,2)=3  pairs)
   Total: 14 events, 20 pairs
 
-Key correctness properties tested:
-  - The pairs_index (APPEND mode) accumulates pairs from both batches
-  - The last_checked mechanism prevents duplicate pairs for extended traces
-  - New pairs are generated for new events without re-creating old ones
-  - Unchanged traces (t2, t3) keep their original pairs untouched
+Correctness properties tested:
+  - The pairs index, written in append mode, accumulates the pairs of both batches.
+  - The last-checked table prevents duplicate pairs in extended traces.
+  - Pairs are generated for the new events without recreating existing pairs.
+  - The traces without new events (t2, t3) retain their original pairs.
 """
 import pytest
 from collections import defaultdict
@@ -32,14 +34,15 @@ BATCH1_TRACES = {"t1": 3, "t2": 2, "t3": 4}
 COMBINED_TRACES = {"t1": 5, "t2": 2, "t3": 4, "t4": 3}
 COMBINED_TOTAL_EVENTS = 14
 COMBINED_ACTIVITIES = {"A", "B", "C", "D", "E"}
-# Per-trace pair counts (n*(n-1)/2 for unique-activity traces):
+# Pairs per trace: n*(n-1)/2 for a trace of n distinct activities.
 TRACE_PAIR_COUNTS = {"t1": 10, "t2": 1, "t3": 6, "t4": 3}
-COMBINED_TOTAL_PAIRS = 20  # sum of above
+COMBINED_TOTAL_PAIRS = 20  # Sum of the per-trace pair counts.
 
 
 # --------------- Helpers ---------------
 
 def _read_pairs(ctx):
+    """Return the pairs index, read directly from its Delta table."""
     from siesta.core.sparkManager import get_spark_session
     return get_spark_session().read.format("delta").load(
         ctx["metadata"].pairs_index_path
@@ -91,7 +94,7 @@ class TestIncrSequenceTable:
                 f"Non-contiguous positions in {tid}: {positions}"
 
     def test_extended_trace_activities(self, preprocessed_incremental):
-        """t1 must now contain the 5 original + appended activities."""
+        """t1 contains its three original activities and the two appended in batch 2."""
         seq = preprocessed_incremental["storage"].read_sequence_table(
             preprocessed_incremental["metadata"]
         )
@@ -102,7 +105,7 @@ class TestIncrSequenceTable:
         assert activities == {"A", "B", "C", "D", "E"}
 
     def test_new_trace_activities(self, preprocessed_incremental):
-        """t4 must contain exactly C, A, B."""
+        """t4 contains exactly the activities C, A and B."""
         seq = preprocessed_incremental["storage"].read_sequence_table(
             preprocessed_incremental["metadata"]
         )
@@ -114,13 +117,13 @@ class TestIncrSequenceTable:
 
 
 # =====================================================
-#  Pairs Index - the main focus of incremental tests
+#  Pairs Index (main subject of the incremental tests)
 # =====================================================
 
 class TestIncrPairsIndex:
 
     def test_total_pair_count(self, preprocessed_incremental):
-        """Accumulated pairs from both batches."""
+        """The pairs index contains the accumulated pairs of both batches."""
         pairs = _read_pairs(preprocessed_incremental)
         assert pairs.count() == COMBINED_TOTAL_PAIRS
 
@@ -135,7 +138,7 @@ class TestIncrPairsIndex:
         assert counts == TRACE_PAIR_COUNTS
 
     def test_no_duplicate_pairs(self, preprocessed_incremental):
-        """The last_checked mechanism must prevent re-creating batch-1 pairs."""
+        """The last-checked table prevents batch 2 from recreating the pairs of batch 1."""
         from pyspark.sql.functions import count
 
         pairs = _read_pairs(preprocessed_incremental)
@@ -156,10 +159,10 @@ class TestIncrPairsIndex:
         assert violations == 0
 
     def test_pairs_match_expected_from_positions(self, preprocessed_incremental):
-        """Derive expected pairs from actual positions in the Sequence Table.
+        """The pairs index equals the pairs derived from the positions in the Sequence Table.
 
-        For traces with all-unique activities, each ordered pair (A, B)
-        where pos(A) < pos(B) produces exactly one pair.
+        In traces whose activities are distinct, each ordered pair (A, B)
+        with pos(A) < pos(B) yields exactly one pair.
         """
         pairs = _read_pairs(preprocessed_incremental)
         seq = preprocessed_incremental["storage"].read_sequence_table(
@@ -185,8 +188,8 @@ class TestIncrPairsIndex:
         assert pairs.filter(pairs.source == pairs.target).count() == 0
 
     def test_unchanged_traces_preserved(self, preprocessed_incremental):
-        """Traces that received no new events (t2, t3) must still have
-        exactly the same pairs as after batch 1."""
+        """The traces that received no new events (t2, t3) retain the pair
+        counts they had after batch 1."""
         from pyspark.sql.functions import count
 
         pairs = _read_pairs(preprocessed_incremental)
@@ -196,7 +199,7 @@ class TestIncrPairsIndex:
                 f"Pair count for unchanged trace {tid} changed: {n}"
 
     def test_pair_trace_consistency(self, preprocessed_incremental):
-        """Source and target activities must both exist in the pair's trace."""
+        """The source and target activities of every pair occur in the pair's trace."""
         pairs = _read_pairs(preprocessed_incremental)
         seq = preprocessed_incremental["storage"].read_sequence_table(
             preprocessed_incremental["metadata"]
@@ -210,8 +213,8 @@ class TestIncrPairsIndex:
             assert (row.trace_id, row.target) in trace_activities
 
     def test_new_trace_pairs(self, preprocessed_incremental):
-        """t4 (C->A->B) must have exactly pairs (C,A), (C,B), (A,B)
-        - sourced from whoever has the lower position."""
+        """t4 (C->A->B) has exactly the pairs (C,A), (C,B) and (A,B); in each
+        pair, the source is the activity with the lower position."""
         pairs = _read_pairs(preprocessed_incremental)
         seq = preprocessed_incremental["storage"].read_sequence_table(
             preprocessed_incremental["metadata"]
@@ -226,7 +229,7 @@ class TestIncrPairsIndex:
             for r in pairs.filter(pairs.trace_id == "t4").collect()
         }
 
-        # Derive expected from positions
+        # Derive the expected pairs from the positions in the Sequence Table.
         activities = list(t4_positions.keys())
         expected = set()
         for a in activities:
@@ -237,7 +240,7 @@ class TestIncrPairsIndex:
         assert t4_pairs == expected
 
     def test_timestamps_ordered_within_pair(self, preprocessed_incremental):
-        """source_timestamp must differ from target_timestamp for every pair."""
+        """In every pair, both timestamps are positive and source_timestamp differs from target_timestamp."""
         pairs = _read_pairs(preprocessed_incremental)
         for row in pairs.collect():
             src_ts = int(row.source_timestamp)
@@ -260,8 +263,8 @@ class TestIncrLastChecked:
         assert lc.count() > 0
 
     def test_covers_all_pair_types(self, preprocessed_incremental):
-        """There must be at least one last_checked entry per (trace, source, target)
-        combination that exists in the pairs_index."""
+        """Every (trace, source, target) combination in the pairs index has at least
+        one last-checked entry."""
         pairs = _read_pairs(preprocessed_incremental)
         lc = preprocessed_incremental["storage"].read_last_checked_table(
             preprocessed_incremental["metadata"]
@@ -287,7 +290,7 @@ class TestIncrLastChecked:
 
 
 # =====================================================
-#  Count Table - accumulates the pairs of every batch.
+#  Count Table (accumulated over all batches)
 # =====================================================
 
 class TestIncrCountTable:
@@ -299,7 +302,7 @@ class TestIncrCountTable:
         assert ct.count() > 0
 
     def test_statistics_cover_all_batches(self, preprocessed_incremental):
-        """Every row must equal the statistics of all pairs indexed so far. A->B, for
+        """Every row equals the statistics of all pairs indexed so far; A->B, for
         example, occurs in t1 (batch 1) and in t4 (batch 2)."""
         durations = defaultdict(list)
         for r in _read_pairs(preprocessed_incremental).collect():
@@ -343,7 +346,7 @@ class TestIncrCountTable:
 
 
 # =====================================================
-#  A trace extended after a batch that did not touch it
+#  Trace extended after a batch that did not include it
 # =====================================================
 
 class TestTraceSkippedByABatch:
@@ -355,7 +358,8 @@ class TestTraceSkippedByABatch:
     ]
 
     def test_pairs_are_not_duplicated(self, siesta_app, tmp_path):
-        """t1 gets events in batches 1 and 3: batch 3 must add only the pairs that end in C."""
+        """t1 receives events in batches 1 and 3 but not in batch 2; batch 3 must add
+        only the pairs that end in C."""
         from siesta.core.storageFactory import get_storage_manager
         from siesta.model.StorageModel import MetaData
         from siesta.modules.index.main import Indexing
@@ -364,15 +368,13 @@ class TestTraceSkippedByABatch:
         for i, rows in enumerate(self.BATCHES):
             path = tmp_path / f"batch{i}.csv"
             path.write_text("trace_id,activity,timestamp\n" + rows)
-            indexer = Indexing()
-            indexer.storage = get_storage_manager()
-            indexer._load_index_config({
+            indexer = Indexing().runner({
                 **log, "log_path": str(path), "clear_existing": i == 0,
                 "field_mappings": {"csv": {
                     "trace_id": "trace_id", "activity": "activity", "start_timestamp": "timestamp",
                 }},
             })
-            indexer.storage.initialize_db(indexer.index_config)
+            indexer.storage.initialize_db(indexer.config)
             indexer.begin_builders()
 
         pairs = get_storage_manager().read_pairs_index(MetaData(**log)).collect()

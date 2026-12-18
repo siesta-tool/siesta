@@ -89,6 +89,7 @@ docker compose up -d
 | `SPARK_DRIVER_HOST` | unset | Address external executors use to reach the driver. When set, the driver binds to `0.0.0.0`. |
 | `SPARK_DRIVER_PORT` / `SPARK_BLOCKMANAGER_PORT` | unset (random) | Fixed driver ports, so they can be published. |
 | `SIESTA_CONFIG_OVERRIDE` | unset | Path to a mounted JSON file merged into the Siesta system config (e.g. `s3_region`, `kafka_bootstrap_servers`). `s3_access_key`, `s3_secret_key`, `api` and `spark_master` are managed by the container and ignored. |
+| `SIESTA_ADMIN_TOKEN` | unset | When set, changing the configuration through `/system/update` needs it in the `X-Siesta-Admin-Token` header. The keys managed by the container are locked there too. Changes are kept in `/data/output/system/overrides.json`. |
 
 Rough memory need with the defaults: about 5 GB in local mode (4g driver + ~1g other); with
 `embedded`, 4g driver + 8g worker + 2g daemons + ~1g other, about 15 GB.

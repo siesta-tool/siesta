@@ -244,8 +244,9 @@ curl -X POST "http://localhost:8000/tasks/cancel?pid=<pid>"
 Because the header is sent before the outcome is known, the HTTP status of a task's own response is
 always 200. To see whether it failed, check `code` in the body or `state` in `/tasks/inspect`.
 
-Tasks and their results are kept in `output/tasks`, so they are still there when Siesta is started
-again. A task that was running when Siesta stopped is listed as `interrupted`; send its request
+Tasks are kept in `output/tasks` and the files they produce in `output/results/<pid>/`, so they
+are still there when Siesta is started again. Only the latest `task_history` finished tasks are kept;
+older ones are deleted together with their files. A task that was running when Siesta stopped is listed as `interrupted`; send its request
 again. Cancelling an indexing run undoes the file it was working on.
 
 ## How requests work
@@ -260,13 +261,14 @@ original file.
 | `POST /querying/detection` | Uses the pair index to discard traces that cannot match, then checks the pattern on the rest | `pairs_index` | – |
 | `POST /querying/statistics` | Looks up counts and durations for each pair of activities in the pattern | `count_table` | – |
 | `POST /querying/exploration` | Ranks the activities most likely to follow a pattern | `count_table`, `pairs_index` | – |
-| `POST /mining/run` | Mines the traces that changed since the last run and updates the stored constraints | `sequence_table`, `activity_index` | `declare_constraints/`, CSV in `output/` |
-| `POST /analyser/<method>` | Runs one analysis, group comparison or model discovery | `sequence_table` | result file in `output/` |
+| `POST /mining/run` | Mines the traces that changed since the last run and updates the stored constraints | `sequence_table`, `activity_index` | `declare_constraints/`, CSV in `output/results/<pid>/` |
+| `POST /analyser/<method>` | Runs one analysis, group comparison or model discovery | `sequence_table` | result file in `output/results/<pid>/` |
 | `/manager/<action>` | Lists, inspects or deletes logs; runs read-only SQL on their tables | any table | – |
 | `/tasks/<action>` | Lists, inspects, retrieves or cancels the tasks of the other requests | `output/tasks` | – |
+| `/system/<action>` | Shows the state of Siesta, and reads or changes its configuration while it runs | – | `output/system/overrides.json` |
 
 <details>
-<summary><b>All <code>/indexing</code>, <code>/analyser</code>, <code>/manager</code> and <code>/tasks</code> endpoints</b></summary>
+<summary><b>All <code>/indexing</code>, <code>/analyser</code>, <code>/manager</code>, <code>/tasks</code> and <code>/system</code> endpoints</b></summary>
 
 | Group | Endpoints |
 |---|---|
@@ -276,6 +278,7 @@ original file.
 | Process models | `dfg_model`, `bpmn`, `petri_net` |
 | Management | `GET namespaces`, `GET log_metadata`, `GET tables`, `POST query`, `DELETE delete_log`, `DELETE delete_namespace` |
 | Tasks | `GET list`, `GET inspect`, `GET retrieve`, `POST cancel` |
+| System | `GET config`, `GET schema`, `GET status`, `PUT update`, `DELETE reset`, `POST restart` |
 
 </details>
 
@@ -294,10 +297,20 @@ once and stores its state and result in `output/tasks`, so the result outlives t
 restart. Requests that change the same log wait for each other; different logs are processed in
 parallel.
 
+The system manager ([siesta/core/systemManager.py](siesta/core/systemManager.py)) owns the system
+configuration and what is built from it: the file manager, the task manager, the Spark session and
+the storage manager. When a setting changes, it rebuilds only what depends on that setting. All
+local files go through the file manager
+([siesta/core/fileManager.py](siesta/core/fileManager.py)).
+
 ## Configuration
 
-The **system configuration** is read once at startup. Keys you leave out use the defaults in
-[siesta/core/config.py](siesta/core/config.py).
+The **system configuration** is built from layers. Each layer overrides the ones before it:
+
+1. the defaults in [siesta/core/config.py](siesta/core/config.py), the only place where they are defined
+2. environment variables, for the settings that have one (e.g. `SPARK_DRIVER_MEMORY`)
+3. the file given with `--config`, which Siesta never writes to
+4. the changes made while Siesta runs, kept in `output/system/overrides.json`
 
 ```json
 {
@@ -307,11 +320,15 @@ The **system configuration** is read once at startup. Keys you leave out use the
   "spark_master": "local[*]",
   "spark_driver_memory": "8g",
   "api": { "host": "0.0.0.0", "port": 8000 },
-  "task_dir": "output/tasks",
+  "output_dir": "output",
   "task_history": 200,
-  "max_concurrent_tasks": 16
+  "max_concurrent_tasks": 16,
+  "module_defaults": { "miner": { "support_threshold": 0.1 } }
 }
 ```
+
+`module_defaults` changes the defaults of the requests of a module (by its command-line name, or
+`"*"` for all modules). A request still overrides them with the keys it sets.
 
 | File | Used for |
 |---|---|
@@ -332,6 +349,43 @@ Each **request** has its own configuration, as in the examples above. The most u
 
 Swagger (`/docs`) and the
 [configuration reference](https://siesta-tool.github.io/configuration/) list every key.
+
+### Changing the configuration while Siesta runs
+
+When Siesta runs as a service (the API, or Docker), its settings can be changed without restarting it:
+
+```bash
+curl http://localhost:8000/system/schema           # every setting: value, default, source, what a change needs
+curl -X PUT http://localhost:8000/system/update \
+  -H "Content-Type: application/json" -d '{"max_concurrent_tasks": 4, "spark_executor_memory": "16g"}'
+curl -X DELETE http://localhost:8000/system/reset  # back to the file's settings (?keys=... for some)
+curl http://localhost:8000/system/status           # Spark, storage, tasks, settings waiting for a restart
+```
+
+What a change needs depends on the setting (`apply` in `/system/schema`):
+
+| `apply` | Settings | What happens |
+|---|---|---|
+| `live` | tasks, timing, Kafka, `module_defaults` | takes effect at once |
+| `storage` | `storage_type`, `s3_region` | new tasks wait until the running ones have finished, then the storage manager is created again |
+| `spark` | Spark settings, S3 endpoint and keys | as for `storage`, but Spark, including its driver JVM, is started again first |
+| `process` | `api`, `output_dir`, `task_dir` | saved, and applied when Siesta is restarted (listed in `pending_restart`) |
+
+A change that needs a restart of Spark or storage waits at most `timeout` seconds (default 600) for
+running tasks, and is refused while streams run. With `force=true`, it cancels the tasks and stops
+the streams instead. If the new settings fail, the previous ones are restored. Secrets are masked
+(`********`) when read. The whole configuration can be sent back to `/system/update` with a few
+values changed: only the changed ones count.
+
+Settings in `locked_keys` cannot be changed this way; the Docker image locks those it manages.
+When `admin_token` (or the `SIESTA_ADMIN_TOKEN` variable) is set, changes need it in the
+`X-Siesta-Admin-Token` header.
+
+### Output files
+
+Results are written to `output/results/<pid>/`, one folder per task, and deleted with the task.
+`output_path` in a request only names the file. On the command line, the result is also copied to
+`<output_path>_<timestamp>.<ext>`, which is never deleted.
 
 ### Running Spark on a cluster
 
@@ -398,6 +452,17 @@ These runs are recorded as tasks too. `tasks` shows them, and those of the API:
 python main.py tasks --config config/siesta.config.json --list      # or --inspect <pid>, --retrieve <pid>
 ```
 
+`system` shows or changes the system configuration (neither `tasks` nor `system` starts Spark):
+
+```bash
+python main.py system --config config/siesta.config.json --schema   # or --show
+python main.py system --config config/siesta.config.json --set max_concurrent_tasks=4 spark_executor_memory=16g
+python main.py system --config config/siesta.config.json --reset    # all, or the keys given
+```
+
+It writes the overrides file. An API that is already running applies those changes when it is
+restarted; use `/system/update` to change it while it runs.
+
 Ctrl+C ends a run, which is then listed as `interrupted`. Do not change the same log from the command
 line and the API at the same time.
 
@@ -432,9 +497,11 @@ The tests write only to the `siesta-test` bucket and clear their own logs at the
 main.py               entry point: API server or command line
 siesta/
   api/                turns module routes into FastAPI endpoints
-  core/               configuration, Spark session, tasks, module discovery, interfaces
+  core/               configuration, system/file/task managers, Spark session, module discovery, interfaces
   model/              event, table and constraint schemas
-  modules/            index, query, mine, analyser, manager, tasks
+  modules/            index, query, mine, analyser, manager, tasks, system
+                      each: main.py (routes, command line), config.py (request models),
+                      runner.py (what a run does), and the algorithms
   storage/S3/         storage backend
   dockerbase/         Dockerfiles, including the all-in-one image
 config/               sample configurations
@@ -449,30 +516,40 @@ Create `siesta/modules/<name>/__init__.py` and `siesta/modules/<name>/main.py`. 
 module at startup, with no registration:
 
 ```python
+from pydantic import BaseModel
+
 from siesta.core.interfaces import SiestaModule
-from siesta.core.storageFactory import get_storage_manager
-from siesta.model.StorageModel import MetaData
+
+
+class CountConfig(BaseModel):
+    log_name: str = "example_log"
+    storage_namespace: str = "siesta"
 
 
 class Counting(SiestaModule):
-    name = "counter"        # command-line name
+    name = "counter"            # command-line name, and its key in module_defaults
     version = "1.0.0"
+    route_prefix = "counting"   # URLs are /counting/<endpoint>
 
     def register_routes(self):
-        return {"events": ("GET", self.count_events)}   # GET /counting/events
+        return {"events": ("POST", self.count_events)}   # POST /counting/events
 
-    def count_events(self, log_name: str, storage_namespace: str = "siesta"):
-        log = MetaData(storage_namespace=storage_namespace, log_name=log_name)
-        return {"events": get_storage_manager().read_sequence_table(log).count()}
+    def count_events(self, request: CountConfig):
+        config = self.merge_config(CountConfig, request)    # defaults < module_defaults < request
+        self.require_log(config)
+        return {"events": self.storage.read_sequence_table(self.load_metadata(config)).count()}
+
+    def cli_run(self, args):
+        return self.count_events(CountConfig(**self.cli_config(args, "count_config")))
 ```
 
-Requests to the module run as tasks, each on its own copy of the module object: attributes can hold
-the state of a request, but are not shared between requests. For a quick lookup that needs no pid,
-add `{"task": False}` as a third element to the route. Use `log_lock` from
+Requests to the module run as tasks, at the same time, on the same module object: keep the state
+of a request in local variables or in a run object, not in attributes. For a quick lookup that
+needs no pid, add `{"task": False}` as a third element to the route. Use `log_lock` from
 [siesta/core/taskManager.py](siesta/core/taskManager.py) around code that changes a log's tables.
 
-The URL prefix is the class name in lower case. Implement `cli_run(args)` to support the command
-line, and list extra dependencies in a `requirements.txt` in the module's folder.
+`self.storage`, `self.files` (local files, see [Output files](#output-files)) and `self.system_config`
+always give the current ones. List extra dependencies in a `requirements.txt` in the module's folder.
 
 ### Add a storage backend
 

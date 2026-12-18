@@ -1,9 +1,8 @@
-"""
-Shared fixtures for Preprocessor integration tests.
+"""Shared fixtures for the integration tests.
 
-Initializes Siesta with local Spark, runs the Preprocessor on a small
-CSV dataset, and exposes the storage manager + metadata so every test
-can read tables back from S3 (MinIO).
+Initialises Siesta with a local Spark session, indexes small CSV datasets, and exposes the
+storage manager and log metadata so that tests can read the stored tables back from S3.
+Requires MinIO at localhost:9000; tests that depend on it are skipped otherwise.
 """
 import pytest
 import os
@@ -17,6 +16,7 @@ TEST_NAMESPACE = "siesta-test"
 
 
 def _minio_reachable(host="localhost", port=9000, timeout=2):
+    """Return whether a TCP connection to MinIO can be established."""
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
@@ -25,12 +25,13 @@ def _minio_reachable(host="localhost", port=9000, timeout=2):
 
 
 def pytest_configure(config):
+    """Register the custom "slow" marker."""
     config.addinivalue_line("markers", "slow: takes a minute or more; skip with -m 'not slow'")
 
 
 @pytest.fixture(scope="session")
-def siesta_app():
-    """Initialize Siesta framework with local Spark for testing."""
+def siesta_app(tmp_path_factory):
+    """Start Siesta with a local Spark session; skip if MinIO is unreachable."""
     if not _minio_reachable():
         pytest.skip("MinIO is not running at localhost:9000")
 
@@ -42,9 +43,12 @@ def siesta_app():
     app = Siesta(config_path=config_path)
     app.config["spark_master"] = "local[*]"
     app.config["spark_driver_memory"] = "2g"
+    # Use a separate output directory for results, task records and configuration overrides,
+    # so that configuration overrides persisted by other Siesta runs do not apply to the tests.
+    app.config["output_dir"] = str(tmp_path_factory.mktemp("output"))
     app.startup()
 
-    # Ensure consistent timestamp handling across environments
+    # Use UTC so that timestamp handling does not depend on the local time zone.
     from siesta.core.sparkManager import get_spark_session
     get_spark_session().conf.set("spark.sql.session.timeZone", "UTC")
 
@@ -53,7 +57,7 @@ def siesta_app():
 
 @pytest.fixture(scope="session")
 def preprocess_config():
-    """Preprocess configuration for the test dataset."""
+    """Return the preprocess configuration for datasets/test_preprocess.csv."""
     csv_path = os.path.join(
         os.path.dirname(__file__), "..", "datasets", "test_preprocess.csv"
     )
@@ -80,19 +84,18 @@ def preprocess_config():
 
 @pytest.fixture(scope="session")
 def preprocessed(siesta_app, preprocess_config):
-    """Run the Preprocessor and return storage + metadata for verification."""
+    """Index datasets/test_preprocess.csv and return the storage manager, metadata and config."""
     from siesta.core.storageFactory import get_storage_manager
     from siesta.model.StorageModel import MetaData
     from siesta.modules.index.main import Indexing
 
     storage = get_storage_manager()
 
-    preprocessor = Indexing()
-    preprocessor.siesta_config = siesta_app.config
-    preprocessor.storage = storage
-    preprocessor._load_index_config(preprocess_config)
-    preprocessor.storage.initialize_db(preprocessor.index_config)
-    preprocessor.begin_builders(caller="cli")
+    preprocessor = Indexing().runner(preprocess_config)
+
+    storage.initialize_db(preprocessor.config)
+
+    preprocessor.begin_builders()
 
     metadata = MetaData(
         storage_namespace=preprocess_config["storage_namespace"],
@@ -108,13 +111,16 @@ INCR_LOG_NAME = "test_preprocess_incr"
 
 @pytest.fixture(scope="session")
 def preprocessed_incremental(siesta_app):
-    """Run batch 1 then batch 2 on a separate log_name for incremental tests.
+    """Index two consecutive batches into a separate log for the incremental indexing tests.
 
     Batch 1 (test_preprocess.csv):
       t1: A -> B -> C,  t2: A -> D,  t3: B -> C -> D -> E
 
     Batch 2 (test_preprocess_batch2.csv):
-      t1: ... -> D -> E  (extend),  t4: C -> A -> B  (new trace)
+      t1: ... -> D -> E  (extends t1),  t4: C -> A -> B  (new trace)
+
+    Returns:
+        A dictionary with the storage manager and the metadata of the log.
     """
     from siesta.core.storageFactory import get_storage_manager
     from siesta.model.StorageModel import MetaData
@@ -141,25 +147,19 @@ def preprocessed_incremental(siesta_app):
         "timestamp_fields": ["start_timestamp"],
     }
 
-    # --- Batch 1 (clean slate) ---
+    # --- Batch 1 (existing tables cleared) ---
     b1_config = {**base_config, "clear_existing": True,
                  "log_path": os.path.join(datasets_dir, "test_preprocess.csv")}
-    p1 = Indexing()
-    p1.siesta_config = siesta_app.config
-    p1.storage = storage
-    p1._load_index_config(b1_config)
-    p1.storage.initialize_db(p1.index_config)
-    p1.begin_builders(caller="cli")
+    p1 = Indexing().runner(b1_config)
+    storage.initialize_db(p1.config)
+    p1.begin_builders()
 
     # --- Batch 2 (incremental) ---
     b2_config = {**base_config, "clear_existing": False,
                  "log_path": os.path.join(datasets_dir, "test_preprocess_batch2.csv")}
-    p2 = Indexing()
-    p2.siesta_config = siesta_app.config
-    p2.storage = storage
-    p2._load_index_config(b2_config)
-    p2.storage.initialize_db(p2.index_config)
-    p2.begin_builders(caller="cli")
+    p2 = Indexing().runner(b2_config)
+    storage.initialize_db(p2.config)
+    p2.begin_builders()
 
     metadata = MetaData(
         storage_namespace=TEST_NAMESPACE,
@@ -175,16 +175,18 @@ QUERY_LOG_NAME = "test_query_detection"
 
 @pytest.fixture(scope="session")
 def query_preprocessed(siesta_app):
-    """Preprocess datasets/test.csv for query integration tests.
+    """Index datasets/test.csv for the query integration tests.
 
-    Traces
-    ------
-    trace_1 : A(r1,clerk) -> B(r2,analyst) -> C(r3,system)
-    trace_2 : A(r1,clerk) -> C(r3,system)
-    trace_3 : B(r2,analyst) -> C(r3,system) -> D(r4,manager)
-    trace_4 : A(r1,clerk) -> D(r4,manager)
+    Traces (activity(resource, role)):
+      trace_1: A(r1,clerk) -> B(r2,analyst) -> C(r3,system)
+      trace_2: A(r1,clerk) -> C(r3,system)
+      trace_3: B(r2,analyst) -> C(r3,system) -> D(r4,manager)
+      trace_4: A(r1,clerk) -> D(r4,manager)
 
     All four attribute columns (resource, role, cost, lifecycle) are indexed.
+
+    Returns:
+        A dictionary with the storage manager, the metadata of the log and the configuration.
     """
     from siesta.core.storageFactory import get_storage_manager
     from siesta.model.StorageModel import MetaData
@@ -214,18 +216,15 @@ def query_preprocessed(siesta_app):
     }
 
     storage = get_storage_manager()
-    preprocessor = Indexing()
-    preprocessor.siesta_config = siesta_app.config
-    preprocessor.storage = storage
-    preprocessor._load_index_config(config)
-    preprocessor.storage.initialize_db(preprocessor.index_config)
-    preprocessor.begin_builders(caller="cli")
+    preprocessor = Indexing().runner(config)
+    storage.initialize_db(preprocessor.config)
+    preprocessor.begin_builders()
 
     metadata = MetaData(
         storage_namespace=TEST_NAMESPACE,
         log_name=QUERY_LOG_NAME,
         storage_type="s3",
     )
-    storage.read_metadata_table(metadata)  # loads trace_count etc., as the query module does
+    storage.read_metadata_table(metadata)  # Loads trace_count and the other totals, as the query module does.
 
     return {"storage": storage, "metadata": metadata, "config": config}

@@ -1,6 +1,11 @@
 """
-Tests that the index does not depend on how the events were split into batches, and that a
-storage error is never mistaken for an empty table.
+Tests for the consistency of the index across batches and under storage errors.
+
+Verifies that the extracted pairs do not depend on how the events of a trace are
+split into batches, that logs indexed with an older last-checked table schema can
+be extended, and that a storage error is never interpreted as an empty table.
+
+``TestBatching`` requires no Spark; the remaining tests require MinIO at localhost:9000.
 """
 import random
 
@@ -13,10 +18,23 @@ from test_indexing_recovery import NAMESPACE, _index_file, _state
 
 
 class TestBatching:
-    """Pairs extracted batch by batch must equal those of the whole trace at once. No Spark."""
+    """Pairs extracted batch by batch equal those extracted from the whole trace at once.
+
+    These tests call the pair computation directly and do not require Spark.
+    """
 
     @staticmethod
     def _pairs(batches, lookback):
+        """Extract the pairs of one trace batch by batch, carrying the last-checked state forward.
+
+        Args:
+            batches: The events of the trace, split into consecutive batches.
+            lookback: The lookback window as a ``(value, unit)`` tuple.
+
+        Returns:
+            The sorted pairs, truncated to their first seven fields, and the final
+            last-checked mapping.
+        """
         pairs, last_checked, events = [], {}, []
         for batch in batches:
             events += batch
@@ -28,13 +46,15 @@ class TestBatching:
         return sorted(p[:7] for p in pairs), last_checked
 
     def test_repeated_activity(self):
-        """The end of A -> A is also the start of the next one, even if that comes a batch later."""
+        """Each A event ends one A -> A pair and starts the next, even when the next
+        event arrives in a later batch."""
         events = [("A", 10 * i, i, None) for i in range(4)]
         pairs, _ = self._pairs([[e] for e in events], (1000, "time"))
         assert [(p[5], p[6]) for p in pairs] == [(0, 1), (1, 2), (2, 3)]
 
     def test_same_second(self):
-        """Events with equal timestamps are in order, so a batch may end between them."""
+        """Events with equal timestamps remain ordered by position, so a batch boundary
+        may fall between them."""
         events = [("A", ts, i, None) for i, ts in enumerate([0, 10, 10, 20])]
         pairs, _ = self._pairs([events[:2], events[2:]], (1000, "time"))
         assert [(p[5], p[6]) for p in pairs] == [(0, 1), (1, 2), (2, 3)]
@@ -43,7 +63,7 @@ class TestBatching:
     def test_random_splits(self, lookback):
         rng = random.Random(1)
         for _ in range(300):
-            # Two or three events share a timestamp
+            # Consecutive groups of two or three events share a timestamp.
             events = [(rng.choice("ABC"), 10 * (i * 2 // 5), i, None) for i in range(rng.randint(2, 20))]
             cuts = sorted(rng.sample(range(1, len(events)), rng.randint(1, min(4, len(events) - 1))))
             batches = [events[i:j] for i, j in zip([0] + cuts, cuts + [len(events)])]
@@ -52,7 +72,10 @@ class TestBatching:
 
 @pytest.mark.slow
 def test_log_without_last_checked_position(siesta_app, tmp_path):
-    """Logs indexed before last_checked_position existed can still be extended."""
+    """A log indexed before the last_checked_position column existed can still be extended.
+
+    The extended index must equal the index obtained by indexing all events at once.
+    """
     log = "test_consistency_old_table"
     batches = [[("t1", a, f"2025-01-01T09:0{i}:00") for i, a in part]
                for part in (((0, "A"), (1, "B"), (2, "A")), ((3, "A"), (4, "B")))]
@@ -60,6 +83,7 @@ def test_log_without_last_checked_position(siesta_app, tmp_path):
 
     storage = get_storage_manager()
     path = MetaData(NAMESPACE, log_name=log).last_checked_table_path
+    # Dropping the column reproduces the schema written by earlier versions.
     storage.spark.read.format("delta").load(path).drop("last_checked_position").localCheckpoint() \
         .write.format("delta").mode("overwrite").option("overwriteSchema", "true").save(path)
 
@@ -78,17 +102,21 @@ class TestStorageErrors:
 
     @pytest.fixture
     def broken_storage(self, siesta_app, monkeypatch):
-        """Storage whose reads fail, as when MinIO is unreachable for a moment."""
+        """Return a storage manager whose reads fail, simulating a transient MinIO outage."""
         class Unreachable:
             @property
             def read(self):
                 raise ConnectionError("storage unreachable")
 
+            # Creating a DataFrame would indicate that the error was handled as a missing table.
             def createDataFrame(self, *args, **kwargs):
                 pytest.fail("an error was treated as an empty table")
 
         storage = get_storage_manager()
-        monkeypatch.setattr(storage, "spark", Unreachable())
+        # ``spark`` is a read-only property that returns the current session, so it is replaced
+        # on the class for the duration of the test.
+        unreachable = Unreachable()
+        monkeypatch.setattr(type(storage), "spark", property(lambda self: unreachable))
         return storage
 
     @pytest.mark.parametrize("reader", READERS)
@@ -97,11 +125,13 @@ class TestStorageErrors:
             getattr(broken_storage, reader)(MetaData("siesta-test", log_name="any"))
 
     def test_existing_tables_are_not_recreated(self, broken_storage):
+        """When the existing tables cannot be read, initialize_db raises instead of recreating them."""
         with pytest.raises(ConnectionError):
             broken_storage.initialize_db({"storage_namespace": "siesta-test", "log_name": "any"})
 
     @pytest.mark.parametrize("namespace", ["siesta-test", "no-such-namespace"])
     @pytest.mark.parametrize("reader", READERS[:-1])
     def test_missing_table_is_empty(self, siesta_app, reader, namespace):
+        """A table of a nonexistent log or namespace is read as an empty DataFrame."""
         df = getattr(get_storage_manager(), reader)(MetaData(namespace, log_name="no_such_log"))
         assert df.count() == 0

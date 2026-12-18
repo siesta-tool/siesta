@@ -1,8 +1,7 @@
-"""
-Tests for requests that run as tasks (siesta.core.taskManager, siesta.api.router).
+"""Tests for requests executed as tasks (siesta.core.taskManager, siesta.api.router).
 
-They use a real server, because a test client hides when headers are sent and when a client
-disconnects. Only TestSpark needs Spark (and MinIO, see conftest).
+A real server is used, since a test client conceals when response headers are sent and when a
+client disconnects. Only TestSpark requires Spark and MinIO at localhost:9000 (see conftest).
 """
 import json
 import os
@@ -34,7 +33,7 @@ class Config(BaseModel):
 
 
 class Demo(SiestaModule):
-    """Endpoints that wait until the test opens a gate."""
+    """Demo module whose endpoints block until the test opens the corresponding gate."""
 
     name = "demo"
 
@@ -60,10 +59,9 @@ class Demo(SiestaModule):
     def wait(self, config: Config = Body(...)):
         """Documentation of wait."""
         self.calls.append(config.name)
-        self.config = config  # like the real modules do
         while not self.gates[config.name].wait(0.05):
             TaskManager.check_cancelled()
-        return {"code": 200, "name": self.config.name}
+        return {"code": 200, "name": config.name}
 
     def upload(self, file: UploadFile, gate: str = Form("a")):
         self.gates[gate].wait(10)
@@ -100,7 +98,11 @@ class Demo(SiestaModule):
 
 @pytest.fixture
 def serve(tmp_path, monkeypatch):
-    """Start an API with the demo and tasks modules: serve(**system configuration) -> (url, demo)."""
+    """Return a function that starts an API server with the demo and tasks modules.
+
+    The function accepts the task manager configuration as keyword arguments and returns
+    (url, demo). All servers are stopped, and all gates opened, at teardown.
+    """
     servers = []
 
     def start(**config):
@@ -128,6 +130,7 @@ def serve(tmp_path, monkeypatch):
 
 
 def _until(condition, timeout=10):
+    """Poll until the condition holds, failing the test after the timeout."""
     deadline = time.time() + timeout
     while not condition():
         assert time.time() < deadline, "timed out"
@@ -135,22 +138,31 @@ def _until(condition, timeout=10):
 
 
 def _start(url, name):
-    """Send a request that waits for its gate; returns the response, of which only the header is here."""
+    """Send a request that blocks on the given gate.
+
+    Returns:
+        A tuple (response, pid). The response is streamed, so only its headers have been
+        received when this function returns.
+    """
     response = requests.post(f"{url}/demo/wait", json={"name": name}, stream=True, timeout=5)
     return response, response.headers[PID_HEADER]
 
 
 def _state(url, pid):
+    """Return the state of a task."""
     return requests.get(f"{url}/tasks/inspect", params={"pid": pid}).json()["state"]
 
 
 def _retrieve(url, pid, **params):
+    """Request the result of a task."""
     return requests.get(f"{url}/tasks/retrieve", params={"pid": pid, **params})
 
 
 class TestRequest:
+    """Execution of endpoint requests as tasks."""
 
     def test_pid_is_sent_before_the_result(self, serve):
+        """The pid header is sent while the task runs; the result follows on completion."""
         url, demo = serve()
         response, pid = _start(url, "a")
         assert _state(url, pid) == "running"
@@ -160,6 +172,7 @@ class TestRequest:
         assert _retrieve(url, pid).json() == {"code": 200, "name": "a"}
 
     def test_result_survives_a_disconnect(self, serve):
+        """A task continues after its client disconnects, and its result remains retrievable."""
         url, demo = serve()
         response, pid = _start(url, "a")
         response.close()
@@ -170,8 +183,9 @@ class TestRequest:
         assert _retrieve(url, pid, wait=True).json() == {"code": 200, "name": "a"}
 
     def test_upload_survives_a_disconnect(self, serve):
+        """An uploaded file remains readable by the task after the client disconnects."""
         url, demo = serve()
-        content = b"x" * (3 << 20)  # large enough to be on disk instead of in memory
+        content = b"x" * (3 << 20)  # Large enough to be spooled to disk rather than kept in memory.
         response = requests.post(f"{url}/demo/upload", files={"file": ("log.csv", content)}, stream=True)
         pid = response.headers[PID_HEADER]
         response.close()
@@ -181,7 +195,7 @@ class TestRequest:
         task = requests.get(f"{url}/tasks/inspect", params={"pid": pid}).json()
         assert task["params"] == {"file": "log.csv", "gate": "a"}
 
-    def test_parallel_requests_do_not_share_state(self, serve):
+    def test_parallel_requests(self, serve):
         url, demo = serve()
         first, _ = _start(url, "a")
         second, _ = _start(url, "b")
@@ -192,6 +206,7 @@ class TestRequest:
         assert second.json()["name"] == "b"
 
     def test_invalid_request_gets_no_task(self, serve):
+        """A request that fails validation is rejected with 422 and no task is created."""
         url, _ = serve()
         response = requests.post(f"{url}/demo/wait", json={"name": []})
         assert response.status_code == 422
@@ -199,6 +214,7 @@ class TestRequest:
         assert requests.get(f"{url}/tasks/list").json()["total"] == 0
 
     def test_plain_route(self, serve):
+        """A route registered with task=False is not executed as a task."""
         url, _ = serve()
         response = requests.get(f"{url}/demo/plain")
         assert response.json() == {"plain": True}
@@ -210,6 +226,7 @@ class TestRequest:
         ("reject", 200, {"code": 400, "message": "not like this"}),
     ])
     def test_errors(self, serve, endpoint, status, body):
+        """Errors are returned with the same status when retrieved, and the task is marked as failed."""
         url, _ = serve()
         response = requests.get(f"{url}/demo/{endpoint}")
         pid = response.headers[PID_HEADER]
@@ -220,6 +237,7 @@ class TestRequest:
         assert (task["state"], task["error"]) == ("failed", body["message"])
 
     def test_file_and_streamed_results(self, serve):
+        """File and streaming responses are stored and returned unchanged when retrieved."""
         url, _ = serve()
         response = requests.get(f"{url}/demo/file")
         assert (response.content, response.headers["content-type"]) == (b"\x89PNG", "image/png")
@@ -235,6 +253,7 @@ class TestRequest:
         assert requests.get(f"{url}/demo/coroutine").json() == {"code": 200}
 
     def test_documentation_is_that_of_the_endpoint(self, serve):
+        """The OpenAPI operation carries the docstring and request schema of the endpoint."""
         url, _ = serve()
         operation = requests.get(f"{url}/openapi.json").json()["paths"]["/demo/wait"]["post"]
         assert operation["description"] == "Documentation of wait."
@@ -242,8 +261,10 @@ class TestRequest:
 
 
 class TestManagement:
+    """Listing, inspection and cancellation of tasks."""
 
     def test_list_and_inspect(self, serve):
+        """Tasks are listed most recent first and can be filtered by a valid state."""
         url, demo = serve()
         _, first = _start(url, "a")
         _, second = _start(url, "b")
@@ -259,6 +280,7 @@ class TestManagement:
         assert requests.get(f"{url}/tasks/list", params={"state": "nonsense"}).status_code == 422
 
     def test_cancel_running(self, serve):
+        """Cancelling a running task answers its request with 409; cancelling it again fails."""
         url, _ = serve()
         response, pid = _start(url, "a")
         assert requests.post(f"{url}/tasks/cancel", params={"pid": pid}).status_code == 200
@@ -268,6 +290,7 @@ class TestManagement:
         assert requests.post(f"{url}/tasks/cancel", params={"pid": pid}).status_code == 409
 
     def test_queue_and_cancel_queued(self, serve):
+        """Tasks beyond the concurrency limit are queued, and a cancelled queued task never runs."""
         url, demo = serve(max_concurrent_tasks=1)
         _, first = _start(url, "a")
         _until(lambda: demo.calls == ["a"])
@@ -283,6 +306,7 @@ class TestManagement:
         assert demo.calls == ["a", "c"]
 
     def test_waiting_for_a_log(self, serve):
+        """Tasks waiting for the lock of a log are reported as queued and can be cancelled."""
         url, demo = serve()
         pids = []
         for _ in range(3):
@@ -302,6 +326,10 @@ class TestManagement:
         assert requests.post(f"{url}/tasks/cancel", params={"pid": pid}).status_code == 404
 
     def test_oldest_finished_tasks_are_dropped(self, serve, tmp_path):
+        """Only the configured number of finished tasks and their results is retained.
+
+        Running tasks are not counted towards the limit and are never dropped.
+        """
         url, demo = serve(task_history=2)
         _, running = _start(url, "a")
         pids = [requests.get(f"{url}/demo/reject").headers[PID_HEADER] for _ in range(4)]
@@ -312,11 +340,15 @@ class TestManagement:
 
 
 class TestOtherProcesses:
-    """Tasks of a process that was stopped, or that runs at the same time."""
+    """Tasks of another Siesta process that has stopped or is running concurrently."""
 
     @pytest.fixture
     def other_process(self, tmp_path):
-        """Start a process with a finished task and one that keeps running; returns their pids."""
+        """Return a function that starts a process with one completed and one running task.
+
+    The function returns (process, completed pid, running pid). All started processes
+    are killed at teardown.
+    """
         processes = []
 
         def start():
@@ -344,6 +376,10 @@ class TestOtherProcesses:
 
     @pytest.mark.parametrize("how", [signal.SIGINT, signal.SIGKILL])
     def test_after_a_stop(self, serve, other_process, how):
+        """After the other process stops, its results remain available.
+
+        Its unfinished task is marked as interrupted.
+        """
         process, done, running = other_process()
         process.send_signal(how)
         process.wait()
@@ -353,6 +389,10 @@ class TestOtherProcesses:
         assert _retrieve(url, running).status_code == 409
 
     def test_at_the_same_time(self, serve, other_process):
+        """A task of a concurrently running process can be inspected but not cancelled.
+
+        The task is marked as interrupted once that process terminates.
+        """
         url, _ = serve()
         process, done, running = other_process()
         assert _retrieve(url, done).json() == {"answer": 42}
@@ -365,12 +405,14 @@ class TestOtherProcesses:
 
 
 def test_task_dir_that_cannot_be_written(tmp_path):
+    """A task directory that cannot be created is replaced by a writable fallback directory."""
     (tmp_path / "file").write_text("")
     manager = TaskManager.TaskManager({"task_dir": str(tmp_path / "file" / "tasks")})
     assert manager.dir.is_dir()
 
 
 def test_command_line(tmp_path, capsys, monkeypatch):
+    """Tasks run from the command line are recorded and accessible through the tasks CLI."""
     manager = TaskManager.TaskManager({"task_dir": str(tmp_path)})
     monkeypatch.setattr(TaskManager, "_manager", manager)
     result_file = tmp_path / "mined.csv"
@@ -389,16 +431,18 @@ def test_command_line(tmp_path, capsys, monkeypatch):
 
 
 class TestSpark:
+    """Cancellation and cache handling of tasks that run Spark jobs. Requires MinIO."""
 
     @pytest.fixture
     def manager(self, siesta_app, tmp_path, monkeypatch):
+        """Install a task manager that stores its records in a temporary directory."""
         manager = TaskManager.TaskManager({"task_dir": str(tmp_path)})
         monkeypatch.setattr(TaskManager, "_manager", manager)
         return manager
 
     @staticmethod
     def _slow_count(n=1):
-        """A Spark job of at least a minute."""
+        """Run a Spark job that takes at least one minute."""
         from siesta.core.sparkManager import get_spark_session
 
         def sleep(rows):
@@ -408,14 +452,17 @@ class TestSpark:
 
     @staticmethod
     def _count():
+        """Run a short Spark job."""
         from siesta.core.sparkManager import get_spark_session
         return get_spark_session().range(10).count()
 
     def _wait(self, manager, pid, timeout=20):
+        """Wait until the task has finished and return its final state."""
         _until(lambda: manager.get(pid)["finished_at"], timeout)
         return manager.get(pid)["state"]
 
     def test_cancel_stops_only_that_task(self, manager):
+        """Cancelling a task stops its Spark job promptly without affecting other tasks."""
         from siesta.core.sparkManager import get_spark_session
         tracker = get_spark_session().sparkContext.statusTracker()
 
@@ -433,7 +480,7 @@ class TestSpark:
         assert self._wait(manager, manager.submit("later", self._count, {})) == "completed"
 
     def test_cancelled_task_cannot_start_another_job(self, manager):
-        """Even if the code swallows the cancellation of the first one."""
+        """A cancelled task cannot start further Spark jobs, even if it catches the cancellation."""
         gate, swallowed = threading.Event(), []
 
         def work():
@@ -449,9 +496,10 @@ class TestSpark:
         manager.cancel(pid)
         gate.set()
         assert self._wait(manager, pid) == "cancelled"
-        assert len(swallowed) in (0, 2)  # 0 if it was cancelled before it started
+        assert len(swallowed) in (0, 2)  # Zero if the task was cancelled before it started.
 
     def test_uncancellable(self, manager):
+        """Spark jobs in an uncancellable block complete despite cancellation; later ones do not."""
         gate, counts = threading.Event(), []
 
         def work():
@@ -470,6 +518,7 @@ class TestSpark:
         assert counts == [10]
 
     def test_cache_is_kept_while_others_run(self, manager):
+        """Releasing Spark memory keeps the cache while another task runs and clears it otherwise."""
         from siesta.core.sparkManager import get_spark_session
         gate, cached = threading.Event(), threading.Event()
         spark = get_spark_session()

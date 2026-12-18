@@ -1,3 +1,11 @@
+"""Exploration query processor.
+
+Propose the activities that may extend a SeQL pattern and rank them by support.
+Three modes are offered: ``accurate`` evaluates every candidate extension with a
+detection query, ``fast`` estimates an upper bound on the support from the Count
+table, and ``hybrid`` evaluates only the top-k candidates of the fast mode
+accurately.
+"""
 import time
 from typing import Any, Dict, Optional
 from siesta.core.logger import timed
@@ -14,14 +22,24 @@ logger = logging.getLogger(__name__)
 
 
 def explore(pattern_suffix: str, config: Dict[str, Any], metadata: MetaData,  candidate_targets: Optional[list] = None) -> DataFrame:
-    """
-    Retrieves candidate target activities that follow the given pattern suffix and calculates their support.
-    
-    :param pattern_suffix: The last activity in the current pattern to find candidate targets for.
-    :param config: The current query configuration containing the pattern to explore.
-    :param metadata: The metadata containing information about the event log, including trace count.
-    :param candidate_targets: Optional list of candidate target activities to filter the results.
-    :return: A DataFrame with candidate target activities and their corresponding support values, sorted by support.
+    """Compute the exact support of every pattern extension by a candidate next activity.
+
+    Candidates are the targets of the Count table pairs whose source is
+    ``pattern_suffix``. For each candidate, the pattern is extended with it and
+    its support is computed with a detection query.
+
+    Args:
+        pattern_suffix: Last activity of the current pattern.
+        config: Query configuration; the pattern is read from
+            ``config["query"]["pattern"]``.
+        metadata: Metadata of the log, including its trace count.
+        candidate_targets: Optional list of activities that restricts the
+            candidates.
+
+    Returns:
+        A DataFrame with the columns ``next_activity`` and ``support``,
+        sorted by descending support. If the trace count is unknown or zero,
+        every candidate has support 0.0.
     """
     candidate_targets_df = get_storage_manager().read_count_table(metadata)\
         .filter(col("source") == pattern_suffix)
@@ -49,7 +67,7 @@ def explore(pattern_suffix: str, config: Dict[str, Any], metadata: MetaData,  ca
         support = len(detect(pattern, config, metadata))
         propositions.append((target, support))
 
-    # Fix support by dividing by total trace count, and sort by support
+    # Normalise the number of matching traces by the trace count.
     result_df = spark.createDataFrame(propositions, ["next_activity", "support"]) \
         .withColumn("support", col("support") / trace_count) \
         .sort(col("support"), ascending=False)
@@ -58,29 +76,32 @@ def explore(pattern_suffix: str, config: Dict[str, Any], metadata: MetaData,  ca
 
 
 def accurate_exploration(config: Dict[str, Any], metadata: MetaData) -> DataFrame:
-    """
-    Retrieves candidate target activities based on the last activity in the current pattern 
-    and calculates their support using the detection query.
+    """Rank all candidate next activities by their exact support.
 
-    :param config: The current query configuration containing the pattern to explore.
-    :param metadata: The metadata containing information about the event log, including trace count.
-    :return: A DataFrame with candidate target activities and their corresponding support values, sorted by support.
+    Args:
+        config: Query configuration; the pattern is read from
+            ``config["query"]["pattern"]``.
+        metadata: Metadata of the log, including its trace count.
+
+    Returns:
+        A DataFrame with the columns ``next_activity`` and ``support``,
+        sorted by descending support.
     """
-    # Extract the current pattern from the config and determine the last activity to find candidate targets
+    # Candidates are the activities that follow the last activity of the pattern.
     pattern_data = split_pattern_to_list(config.get("query", {}).get("pattern", ""))
     activities_pattern = list(map(lambda x: x.get("label"), pattern_data))
     pattern_suffix = activities_pattern[-1] if activities_pattern else ""
     
-    # Retrieve candidate target activities that follow the last activity in the pattern and calculate their support
     return explore(pattern_suffix, config, metadata)
 
 
 def _max_matching_traces(pattern: str, count_table_df: DataFrame, trace_count: int) -> int:
-    """
-    Upper bound on the number of traces that match the pattern, from the count table only.
+    """Return an upper bound on the number of traces that match the pattern, using only the Count table.
 
-    A trace matches an OR-branch only if it contains every required pair of that branch, so
-    the branch matches at most as many traces as its rarest required pair has completions.
+    A trace matches an OR-branch only if it contains every required pair of
+    that branch, so the branch matches at most as many traces as its rarest
+    required pair has completions. The bound for the pattern is the sum of the
+    branch bounds, capped at ``trace_count``.
     """
     required: Dict[int, set] = {branch_id: set() for branch_id in range(len(extract_siesta_pairs(pattern)))}
     for pair in extract_responded_pairs(pattern):
@@ -92,7 +113,7 @@ def _max_matching_traces(pattern: str, count_table_df: DataFrame, trace_count: i
         (row["source"], row["target"]): row["total_completions"]
         for row in count_table_df.filter(build_exact_pair_predicate(all_pairs)).collect()
     }
-    # A branch without required pairs (e.g. a single activity) is not bounded by the table
+    # A branch without required pairs (e.g. a single activity) is not bounded by the table.
     bound = sum(
         min((completions.get(pair, 0) for pair in pairs), default=trace_count)
         for pairs in required.values()
@@ -101,18 +122,23 @@ def _max_matching_traces(pattern: str, count_table_df: DataFrame, trace_count: i
 
 
 def fast_exploration(config: Dict[str, Any], metadata: MetaData) -> DataFrame:
-    """
-    Retrieves candidate target activities based on the last activity in the current pattern 
-    and estimates their support using pre-aggregated counts.
+    """Rank all candidate next activities by an estimated support from the Count table.
 
-    The estimate is an upper bound: the real support, as computed by accurate_exploration,
-    is never higher.
+    The estimated support of a candidate is the smaller of the completions of
+    the pair (last activity, candidate) and the upper bound on the traces that
+    match the current pattern, divided by the trace count. The estimate is an
+    upper bound: the exact support, as computed by ``accurate_exploration``, is
+    never higher.
 
-    :param config: The current query configuration containing the pattern to explore.
-    :param metadata: The metadata containing information about the event log, including trace count.
-    :return: A DataFrame with candidate target activities and their estimated support values, sorted by support.
+    Args:
+        config: Query configuration; the pattern is read from
+            ``config["query"]["pattern"]``.
+        metadata: Metadata of the log, including its trace count.
+
+    Returns:
+        A DataFrame with the columns ``next_activity`` and ``support``,
+        sorted by descending support.
     """
-    # Extract the current pattern from the config
     pattern = config.get("query", {}).get("pattern", "")
     activities_pattern = [activity["label"] for activity in split_pattern_to_list(pattern)]
     pattern_suffix = activities_pattern[-1] if activities_pattern else ""
@@ -125,19 +151,33 @@ def fast_exploration(config: Dict[str, Any], metadata: MetaData) -> DataFrame:
     else:
         support = F.lit(0.0)
 
-    # Find candidate target activities that follow the last activity in the pattern
+    # Candidates are the activities that follow the last activity of the pattern.
     return count_table_df.filter(col("source") == pattern_suffix) \
         .select(col("target").alias("next_activity"), support.alias("support")) \
         .sort(col("support"), ascending=False)
 
 
 def hybrid_exploration(config: Dict[str, Any], metadata: MetaData) -> DataFrame:
-    # Extract the current pattern from the config
+    """Rank candidates with the fast mode and compute exact support for the top k.
+
+    The value k is read from ``config["query"]["explore_k"]``. If k is 0 (the
+    default), the fast-mode estimates are returned unchanged; otherwise only
+    the k candidates with the highest estimated support are evaluated with
+    ``explore`` and returned.
+
+    Args:
+        config: Query configuration containing the pattern and ``explore_k``.
+        metadata: Metadata of the log, including its trace count.
+
+    Returns:
+        A DataFrame with the columns ``next_activity`` and ``support``,
+        sorted by descending support.
+    """
     pattern_data = split_pattern_to_list(config.get("query", {}).get("pattern", ""))
     activities_pattern = list(map(lambda x: x.get("label"), pattern_data))
     pattern_suffix = activities_pattern[-1] if activities_pattern else ""
     
-    # Determine the exploration method based on the config (default to fast exploration (0))
+    # A value of 0 (the default) selects the fast exploration alone.
     k = config.get("query", {}).get("explore_k", 0)
 
     fast_propositions = fast_exploration(config, metadata)
@@ -149,12 +189,23 @@ def hybrid_exploration(config: Dict[str, Any], metadata: MetaData) -> DataFrame:
     
 
 def process_exploration_query(config: Dict[str, Any], metadata: MetaData) -> DataFrame:
-    """
-    Process an exploration query based on the specified method in the config.
-    
-    :param config: The query configuration containing the method and pattern to explore.
-    :param metadata: The metadata containing information about the event log, including trace count.
-    :return: A dict with the exploration results and execution time (sec).
+    """Run an exploration query in the mode given by the configuration.
+
+    Args:
+        config: Query configuration; the mode is read from
+            ``config["query"]["explore_mode"]`` (``fast``, ``accurate`` or
+            ``hybrid``; default ``accurate``) and the minimum support from
+            ``config["support_threshold"]`` (default 0.0).
+        metadata: Metadata of the log, including its trace count.
+
+    Returns:
+        A dictionary with the status ``code``, the ``explored`` candidates
+        whose support reaches the threshold (each a dictionary with
+        ``next_activity`` and ``support``) and the execution ``time`` in
+        seconds.
+
+    Raises:
+        ValueError: If the exploration mode is not supported.
     """
     mode = config.get("query", {}).get("explore_mode", "accurate")
     support_threshold = config.get("support_threshold", 0.0) 

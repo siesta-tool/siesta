@@ -1,5 +1,7 @@
 """
-Integration tests for uploading files and indexing them later (POST /indexing/upload and /run).
+Integration tests for uploading files as pending batches and indexing them later
+(POST /indexing/upload and POST /indexing/run), including the deletion of batches and the
+cancellation or interruption of indexing and mining.
 
 Requires MinIO at localhost:9000.
 """
@@ -23,16 +25,19 @@ from test_indexing_recovery import (
 
 
 def _csv(events):
+    """Return the events as CSV content."""
     return "trace_id,activity,timestamp\n" + "".join(",".join(e) + "\n" for e in events)
 
 
 def _upload(log, content, filename="events.csv", **options):
+    """Upload the content as a pending batch of the log through the API."""
     file = UploadFile(io.BytesIO(content.encode()), filename=filename)
     return Indexing().api_upload(file, log_name=log, storage_namespace=NAMESPACE,
                                  clear_existing=options.get("clear_existing", False))
 
 
 def _run(log, **config):
+    """Index the pending batches of the log through the API."""
     return Indexing().api_run(IndexConfig(**{
         "log_name": log, "storage_namespace": NAMESPACE, "lookback": "7d",
         "field_mappings": {"csv": MAPPING, "json": MAPPING}, **config,
@@ -40,12 +45,13 @@ def _run(log, **config):
 
 
 def _pending(log):
+    """Return the names of the pending batches of the log, in indexing order."""
     return [b["batch"] for b in Indexing().api_batches(log_name=log, storage_namespace=NAMESPACE)["batches"]]
 
 
 @pytest.fixture
 def new_log(siesta_app):
-    """An empty log."""
+    """Return the name of a log whose data and pending batches have been deleted."""
     log = "test_batches"
     get_storage_manager().ensure_namespace(NAMESPACE)
     get_storage_manager().delete_log(MetaData(NAMESPACE, log_name=log))
@@ -54,7 +60,7 @@ def new_log(siesta_app):
 
 @pytest.fixture(scope="module")
 def reference(siesta_app, tmp_path_factory):
-    """Tables of a log into which batches 0 and 1 were indexed."""
+    """Return the table contents of a reference log into which batches 0 and 1 were indexed."""
     log = "test_batches_ref"
     for i in (0, 1):
         _index_file(tmp_path_factory.mktemp("ref"), log, _batch(i), clear_existing=i == 0)
@@ -62,6 +68,10 @@ def reference(siesta_app, tmp_path_factory):
 
 
 def test_run_indexes_all_waiting_files_in_order(new_log, reference):
+    """All pending files are indexed in upload order.
+
+    A subsequent run without pending files is rejected and leaves the tables unchanged.
+    """
     batches = [_upload(new_log, _csv(_batch(i)))["batch"] for i in (0, 1)]
     assert _pending(new_log) == batches
     response = _run(new_log)
@@ -74,6 +84,7 @@ def test_run_indexes_all_waiting_files_in_order(new_log, reference):
 
 
 def test_uploaded_log_is_not_indexed_yet(new_log):
+    """A log with only pending batches does not exist for mining, and deleting it removes the batches."""
     _upload(new_log, _csv(_batch(0)))
     assert not get_storage_manager().log_exists({"log_name": new_log, "storage_namespace": NAMESPACE})
     response = Mining().api_run(MiningConfig(log_name=new_log, storage_namespace=NAMESPACE))
@@ -83,6 +94,7 @@ def test_uploaded_log_is_not_indexed_yet(new_log):
 
 
 def test_unsupported_file_is_rejected_before_anything_is_deleted(new_log):
+    """An unsupported file is rejected before clear_existing deletes the pending batches."""
     batch = _upload(new_log, _csv(_batch(0)))["batch"]
     for name in ("events.parquet", "events", ""):
         assert _upload(new_log, "x", filename=name, clear_existing=True)["code"] == 400
@@ -91,6 +103,8 @@ def test_unsupported_file_is_rejected_before_anything_is_deleted(new_log):
 
 @pytest.mark.slow
 def test_clear_existing(new_log, tmp_path):
+    """A run with clear_existing is refused while batches are pending, whereas an upload
+    with clear_existing replaces the log and its pending batches."""
     _upload(new_log, _csv(_batch(0)))
     assert _run(new_log)["code"] == 200
     waiting = _upload(new_log, _csv(_batch(1)))["batch"]
@@ -103,13 +117,14 @@ def test_clear_existing(new_log, tmp_path):
     new = _upload(new_log, _csv(_batch(2)), clear_existing=True)["batch"]
     assert _pending(new_log) == [new]
     objects = get_storage_manager().s3_client.list_objects_v2(Bucket=NAMESPACE, Prefix=f"{new_log}/")["Contents"]
-    assert len(objects) == 2  # the new file and its marker
+    assert len(objects) == 2  # The new file and its pending marker.
     assert _run(new_log)["code"] == 200
     _index_file(tmp_path, "test_batches_clear_ref", _batch(2), clear_existing=True)
     _assert_same(_state(new_log), _state("test_batches_clear_ref"))
 
 
 def test_files_of_earlier_versions_are_not_indexed_again(new_log):
+    """A file in the batches folder without a pending marker, as left by earlier versions, is not pending."""
     get_storage_manager().s3_client.put_object(
         Bucket=NAMESPACE, Key=f"{new_log}/batches/1700000000_old.csv", Body=_csv(_batch(0)).encode())
     assert _pending(new_log) == []
@@ -117,7 +132,10 @@ def test_files_of_earlier_versions_are_not_indexed_again(new_log):
 
 
 def test_failing_file_keeps_waiting(new_log, reference):
-    """The files before it stay indexed. Once it is deleted, the files after it are indexed."""
+    """A file that cannot be indexed remains pending.
+
+    The files before it remain indexed. Once it is deleted, the files after it are indexed.
+    """
     good = _upload(new_log, _csv(_batch(0)))["batch"]
     bad = _upload(new_log, '{"trace_id": "t1", "activ', filename="bad.json")["batch"]
     last = _upload(new_log, _csv(_batch(1)))["batch"]
@@ -134,25 +152,28 @@ def test_failing_file_keeps_waiting(new_log, reference):
 
 
 def test_crash_before_the_batch_leaves_the_queue(new_log, reference, tmp_path, monkeypatch):
+    """A batch that was indexed but not removed from the queue is not indexed again."""
     _upload(new_log, _csv(_batch(0)))
     with monkeypatch.context() as m:
         m.setattr(get_storage_manager(), "remove_pending_batch", lambda *args: (_ for _ in ()).throw(Crash()))
         with pytest.raises(Crash):
             _run(new_log)
     assert len(_pending(new_log)) == 1
-    # A command-line run in between, which overwrites what is known about the last batch
+    # An intervening command-line run overwrites the journal entry of the last upload step,
+    # so the queue must be reconciled before that entry is lost.
     _index_file(tmp_path, new_log, _batch(1))
     assert _run(new_log)["code"] == 400
     _assert_same(_state(new_log), reference)
 
 
 def test_deleting_a_batch_that_was_being_indexed(new_log, monkeypatch):
+    """Deleting a batch whose indexing was interrupted without rollback removes its partial writes."""
     _upload(new_log, _csv(_batch(0)))
     _run(new_log)
     before = _state(new_log)
     batch = _upload(new_log, _csv(_batch(1)))["batch"]
     with monkeypatch.context() as m:
-        m.setattr(get_storage_manager(), "rollback_indexing_step", lambda *args: None)  # the process is killed
+        m.setattr(get_storage_manager(), "rollback_indexing_step", lambda *args: None)  # A killed process.
         _crash_after(m, "write_pairs_index")
         with pytest.raises(RuntimeError):
             _run(new_log)
@@ -162,6 +183,7 @@ def test_deleting_a_batch_that_was_being_indexed(new_log, monkeypatch):
 
 @pytest.mark.parametrize("layout", ["array", "pretty array", "lines"])
 def test_json_files(new_log, layout, tmp_path):
+    """JSON arrays, indented arrays with a byte-order mark, and JSON Lines are indexed like CSV."""
     events = [dict(zip(("trace_id", "activity", "timestamp"), e)) for e in _batch(0)]
     content = {
         "array": json.dumps(events),
@@ -179,13 +201,18 @@ class TestCancel:
 
     @pytest.fixture
     def manager(self, siesta_app, tmp_path, monkeypatch):
+        """Return a task manager with a temporary task directory, installed as the global instance."""
         manager = TaskManager.TaskManager({"task_dir": str(tmp_path / "tasks")})
         monkeypatch.setattr(TaskManager, "_manager", manager)
         return manager
 
     @staticmethod
     def _cancel_after(manager, monkeypatch, method, func):
-        """Run func as a task and cancel it right after a storage method has done its work."""
+        """Run func as a task and cancel it immediately after the given storage method completes.
+
+        Returns:
+            The final state of the task.
+        """
         storage = get_storage_manager()
         original = getattr(storage, method)
         pids, submitted = [], threading.Event()
@@ -208,6 +235,7 @@ class TestCancel:
 
     @pytest.mark.parametrize("method", ["write_sequence_table", "write_pairs_index"])
     def test_indexing_is_undone(self, new_log, reference, manager, monkeypatch, method):
+        """Cancelled indexing restores the previous tables and leaves the batch pending."""
         _upload(new_log, _csv(_batch(0)))
         _run(new_log)
         before = _state(new_log)
@@ -220,7 +248,8 @@ class TestCancel:
 
     @staticmethod
     def _interrupt_after(monkeypatch, method, func):
-        """Run func as a command line job, with Ctrl+C right after a storage method has done its work."""
+        """Run func as a command-line job and raise KeyboardInterrupt, as Ctrl+C does, immediately
+        after the given storage method completes."""
         storage = get_storage_manager()
         original = getattr(storage, method)
 
@@ -238,14 +267,17 @@ class TestCancel:
         ("interrupt", "write_ordered_constraints"),
     ])
     def test_mining_starts_over(self, new_log, manager, monkeypatch, stop, method):
-        """Stopping must not lose the constraints of traces that did not change, or count any twice."""
+        """Stopped mining neither loses the constraints of unchanged traces nor counts any twice.
+
+        The constraints after the stop must equal those of a complete re-mining.
+        """
         def mine():
-            miner = Mining()
-            response = miner.api_run(MiningConfig(
+            """Mine the log and return its ordered, unordered and negation constraints."""
+            response = Mining().api_run(MiningConfig(
                 log_name=new_log, storage_namespace=NAMESPACE, categories=["ordered", "unordered", "negation"],
-                include_trace_lists=True, output_path=str(manager.dir / "mined")))
+                include_trace_lists=True))
             assert response.status_code == 200
-            storage, log = miner.storage, miner.metadata
+            storage, log = get_storage_manager(), MetaData(NAMESPACE, log_name=new_log)
             return [sorted(map(tuple, df.collect())) for df in (
                 storage.read_ordered_constraints(log), storage.read_unordered_constraints(log),
                 storage.read_negation_constraints(log))]
@@ -253,6 +285,7 @@ class TestCancel:
         _upload(new_log, _csv(_batch(0)))
         _run(new_log)
         mine()
+        # Only trace t1 changes, so the constraints of new0 must be preserved.
         _upload(new_log, _csv([e for e in _batch(1) if e[0] == "t1"]))
         _run(new_log)
         if stop == "cancel":
@@ -262,6 +295,7 @@ class TestCancel:
         after_stop = mine()
 
         metadata = get_storage_manager().read_metadata_table(MetaData(NAMESPACE, log_name=new_log))
+        # Resetting last_mined_timestamp forces a complete re-mining, which serves as the reference.
         metadata.last_mined_timestamp = None
         get_storage_manager().write_metadata_table(metadata)
         assert after_stop == mine()

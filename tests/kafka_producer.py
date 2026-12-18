@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""
-Kafka Producer Script for sending event data to Kafka topics.
+"""Command-line utility that sends events to a Kafka topic for streaming indexing.
 
-This script reads events from a file or generates sample events and sends them
-to a Kafka topic for streaming processing.
+Events are read from a JSON Lines file or generated as samples according to the configured
+field mappings. Each message is keyed by its trace identifier. Requires a reachable Kafka broker.
 """
 
 import json
@@ -14,67 +13,61 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 from confluent_kafka import Producer
 
-# Import default config from SystemModel and index module
-try:
-    from siesta.core.config import DEFAULT_SYSTEM_CONFIG
-    from siesta.modules.index.main import DEFAULT_INDEX_CONFIG
-    DEFAULT_SYSTEM_CONFIG = DEFAULT_SYSTEM_CONFIG | DEFAULT_INDEX_CONFIG
-except ImportError:
-    # Fallback if running from different location
-    sys.path.insert(0, str(Path(__file__).parent.parent))
-    from core.config import DEFAULT_SYSTEM_CONFIG
-    from modules.index.main import DEFAULT_INDEX_CONFIG
-    DEFAULT_SYSTEM_CONFIG = DEFAULT_SYSTEM_CONFIG | DEFAULT_INDEX_CONFIG
+# The defaults are the system configuration merged with the index module configuration.
+# The repository root is added to the import path, so that the script can be run directly
+# from any working directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from siesta.core.config import DEFAULT_SYSTEM_CONFIG
+from siesta.modules.index.config import DEFAULT_INDEX_CONFIG
+DEFAULT_SYSTEM_CONFIG = DEFAULT_SYSTEM_CONFIG | DEFAULT_INDEX_CONFIG
 
 def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
-    """Load configuration from JSON file or use defaults.
+    """Load the configuration from a JSON file, or return the default configuration.
     
     Args:
-        config_path: Path to config file. If None or file doesn't exist, uses DEFAULT_CONFIG.
+        config_path: Path to the configuration file. If None or if the file does not exist,
+            the default system and index configuration is used.
         
     Returns:
-        Configuration dictionary
+        The configuration dictionary.
     """
     if config_path and Path(config_path).exists():
         with open(config_path, 'r') as f:
             return json.load(f)
     elif config_path:
-        print(f"Warning: Config file '{config_path}' not found, using DEFAULT_CONFIG from SystemModel")
+        print(f"Warning: Config file '{config_path}' not found, using the default system and index configuration")
     
-    # Use default config from SystemModel
     return DEFAULT_SYSTEM_CONFIG
 
 
 def get_json_field_mappings(config: Dict[str, Any]) -> Dict[str, str]:
-    """Extract JSON field mappings from config.
+    """Return the JSON field mappings of the configuration, falling back to the CSV mappings.
     
     Args:
-        config: Configuration dictionary
+        config: Configuration dictionary.
         
     Returns:
-        Dictionary mapping internal field names to JSON field names
+        A dictionary mapping Event field names to JSON field names.
     """
-    # Try to get json mappings, fall back to csv mappings if not present
     field_mappings = config.get("field_mappings", {})
     json_mappings = field_mappings.get("json")
     
     if json_mappings:
         return json_mappings
     
-    # If no json mappings, use csv mappings as fallback
     csv_mappings = field_mappings.get("csv", {})
     print("Warning: No 'json' field mappings found, using 'csv' mappings as fallback")
     return csv_mappings
 
 
 def create_producer(bootstrap_servers: str) -> Producer:
-    """Create and return a Kafka producer instance.
+    """Create a Kafka producer that waits for acknowledgement by all in-sync replicas.
     
     Args:
-        bootstrap_servers: Kafka bootstrap servers (e.g., 'localhost:9092')
+        bootstrap_servers: Kafka bootstrap servers (e.g. 'localhost:9092').
         
     Returns:
-        Producer instance
+        The Producer instance.
     """
     conf = {
         'bootstrap.servers': bootstrap_servers,
@@ -84,7 +77,7 @@ def create_producer(bootstrap_servers: str) -> Producer:
 
 
 def delivery_callback(err, msg):
-    """Callback for message delivery reports."""
+    """Print the delivery report of a message."""
     if err:
         print(f"✗ Failed to send event: {err}", file=sys.stderr)
     else:
@@ -92,19 +85,19 @@ def delivery_callback(err, msg):
 
 
 def send_event(producer: Producer, topic: str, event: Dict[str, Any], key: str = None):
-    """Send a single event to Kafka topic.
+    """Send a single event to a Kafka topic as JSON; errors are printed, not raised.
     
     Args:
-        producer: Producer instance
-        topic: Topic name
-        event: Event data as dictionary
-        key: Optional partition key
+        producer: Producer instance.
+        topic: Topic name.
+        event: Event data as a dictionary.
+        key: Optional message key, which determines the partition.
     """
     try:
         value = json.dumps(event).encode('utf-8')
         key_bytes = key.encode('utf-8') if key else None
         producer.produce(topic, value=value, key=key_bytes, callback=delivery_callback)
-        producer.poll(0)  # Trigger callback
+        producer.poll(0)  # Serve delivery callbacks of earlier messages.
     except Exception as e:
         print(f"✗ Failed to send event: {e}", file=sys.stderr)
 
@@ -112,8 +105,8 @@ def send_event(producer: Producer, topic: str, event: Dict[str, Any], key: str =
 def _as_source_keys(mapping: Optional[Any]) -> list:
     """Normalise a field_mappings value (str, list of str, or None) into a list of keys.
 
-    Mirrors EventConfig.as_source_keys in siesta/model/DataModel.py - a field mapped to a
-    list of columns is a composite field whose value is the combination of those columns.
+    Mirrors EventConfig.as_source_keys in siesta/model/DataModel.py: a field mapped to a list
+    of columns is a composite field whose value is the combination of those columns.
     """
     if not mapping:
         return []
@@ -121,7 +114,10 @@ def _as_source_keys(mapping: Optional[Any]) -> list:
 
 
 def build_trace_id_key(event: Dict[str, Any], field_mappings: Dict[str, Any], separator: str = "::") -> Optional[str]:
-    """Build the Kafka message key from the (possibly composite) trace_id mapping."""
+    """Build the Kafka message key from the trace_id mapping, which may be composite.
+
+    Returns None if the event contains none of the mapped columns.
+    """
     keys = _as_source_keys(field_mappings.get("trace_id", "caseID"))
     values = [str(event[k]) for k in keys if k in event]
     if not values:
@@ -130,21 +126,21 @@ def build_trace_id_key(event: Dict[str, Any], field_mappings: Dict[str, Any], se
 
 
 def generate_sample_events(field_mappings: Dict[str, Any], count: int = 10):
-    """Generate sample log events for testing.
+    """Generate sample events for testing.
 
-    Events are generated based on the field mappings from config, with all values as strings.
-    A trace_id mapped to a list of columns produces one JSON key per component.
+    The JSON keys follow the configured field mappings, and all values are strings. A trace_id
+    mapped to a list of columns produces one JSON key per component.
 
     Args:
-        field_mappings: Mapping from internal fields to JSON field names
-        count: Number of events to generate
+        field_mappings: Mapping from Event field names to JSON field names.
+        count: Number of events to generate.
 
     Yields:
-        Event dictionaries
+        Event dictionaries.
     """
     activities = ["A", "B", "C", "D"]
 
-    # Get field names from mappings; the keys below should match the DataModel.Event fields
+    # The mapping keys used below are the field names of DataModel.Event.
     trace_id_fields = _as_source_keys(field_mappings.get("trace_id", "caseID"))
     activity_field = field_mappings.get("activity", "activity")
     position_field = field_mappings.get("position", "position")
@@ -153,12 +149,12 @@ def generate_sample_events(field_mappings: Dict[str, Any], count: int = 10):
     for i in range(count):
         event = {}
         for idx, trace_id_field in enumerate(trace_id_fields):
-            # Vary each component independently so a composite key visibly combines them
+            # Each component varies independently, so that a composite key visibly combines them.
             event[trace_id_field] = str(f"trace_{i % 3 + 1}") if idx == 0 else str(f"part{idx}_{i % 2}")
         if activity_field:
             event[activity_field] = str(activities[i % len(activities)])
         if position_field:
-            event[position_field] = str((i % 4))  # Position in trace (0-based)
+            event[position_field] = str((i % 4))  # Position in the trace, 0-based.
         if timestamp_field:
             event[timestamp_field] = datetime.now().isoformat().split('.')[0]
 
@@ -166,12 +162,12 @@ def generate_sample_events(field_mappings: Dict[str, Any], count: int = 10):
 
 
 def main():
-    """Main function to run the Kafka producer."""
+    """Parse the command-line arguments and send the events."""
     import argparse
     
     parser = argparse.ArgumentParser(description='Send events to Kafka topic')
     parser.add_argument('--config', type=str,
-                        help='Path to config file (optional, defaults to SystemModel.DEFAULT_CONFIG)')
+                        help='Path to config file (optional, defaults to the default system and index configuration)')
     parser.add_argument('--bootstrap-servers', type=str,
                         help='Kafka bootstrap servers (overrides config)')
     parser.add_argument('--topic', type=str,
@@ -185,13 +181,13 @@ def main():
     
     args = parser.parse_args()
     
-    # Load configuration (uses DEFAULT_CONFIG if no config file specified)
+    # The default configuration is used if no configuration file is specified.
     print("Loading configuration...")
     config = load_config(args.config)
     field_mappings = get_json_field_mappings(config)
     print(f"Using field mappings: {field_mappings}")
     
-    # Get connection parameters from config or args
+    # Command-line arguments take precedence over the configuration.
     bootstrap_servers = args.bootstrap_servers or config.get('kafka_bootstrap_servers', '172.17.0.1:9092')
     topic = args.topic or config.get('kafka_topic', 'log_events')
     composite_separator = config.get('composite_separator', '::')
@@ -201,7 +197,6 @@ def main():
 
     try:
         if args.file:
-            # Read events from file
             print(f"Reading events from {args.file}")
             with open(args.file, 'r') as f:
                 for line_num, line in enumerate(f, 1):
@@ -212,7 +207,6 @@ def main():
                     except json.JSONDecodeError as e:
                         print(f"✗ Error parsing line {line_num}: {e}", file=sys.stderr)
         else:
-            # Generate sample events
             print(f"Generating {args.count} sample events...")
             for event in generate_sample_events(field_mappings, args.count):
                 send_event(producer, topic, event, key=build_trace_id_key(event, field_mappings, composite_separator))
@@ -226,10 +220,9 @@ def main():
         print(f"✗ Error: {e}", file=sys.stderr)
         sys.exit(1)
     finally:
-        # Wait for any outstanding messages to be delivered
+        # Wait until all outstanding messages have been delivered.
         print("Flushing remaining messages...")
         producer.flush()
-        print("✓ Producer closed")
         print("✓ Producer closed")
 
 

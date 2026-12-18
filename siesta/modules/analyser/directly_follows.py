@@ -1,3 +1,4 @@
+"""Compute the directly-follows relation of a log, with support and duration statistics."""
 from pyspark.sql import DataFrame, functions as F
 from pyspark.sql.window import Window
 from typing import Optional
@@ -14,30 +15,29 @@ def compute_directly_follows(
     filter_out: bool = False,
     include_traces: bool = False,
 ) -> DataFrame:
-    """Find directly-following activity pairs from a sequence table.
+    """Compute the directly-follows activity pairs of a sequence table.
 
     Args:
-        events_df: Spark DataFrame with columns: activity, trace_id, position,
-                   start_timestamp, attributes (MapType).
-        trace_count: Total number of distinct traces in the log, used to compute
-                     support as a fraction in [0, 1].
-        end_time: Optional key in the attributes map containing the event's end
-                  timestamp (epoch seconds, same unit as start_timestamp). When
-                  provided, duration = attributes[end_time] - start_timestamp
-                  (actual activity duration in seconds). When None, duration =
-                  next event's start_timestamp - start_timestamp (transition time
-                  in seconds).
-        support_threshold: Optional support fraction [0, 1] for filtering pairs.
-        filter_out: When True, removes pairs whose support > threshold (keep rare).
-                    When False (default), removes pairs whose support < threshold
-                    (keep frequent).
-        include_traces: When True, adds a trace_ids column listing all trace IDs
-                        that contain each pair.
+        events_df: Event DataFrame with columns activity, trace_id, position,
+            start_timestamp and attributes (MapType).
+        trace_count: Total number of distinct traces in the log, used to express the
+            support as a fraction in [0, 1].
+        end_time: Optional key of the attributes map that holds the end timestamp of the
+            event as a datetime string (for example ``"2026-01-30 14:27:37"``). If given,
+            the duration is ``attributes[end_time] - start_timestamp``, that is, the
+            duration of the source activity in seconds. If ``None``, the duration is the
+            start timestamp of the next event minus ``start_timestamp``, that is, the
+            transition time in seconds.
+        support_threshold: Optional support fraction in [0, 1] used to filter the pairs.
+        filter_out: If ``True``, pairs with support above the threshold are removed, so
+            that rare pairs are kept. If ``False`` (the default), pairs with support below
+            the threshold are removed, so that frequent pairs are kept.
+        include_traces: Whether to add a ``trace_ids`` column listing the traces that
+            contain each pair.
 
     Returns:
-        Spark DataFrame with columns: source, target, support (fraction [0,1]),
-        avg_duration_sec, min_duration_sec, max_duration_sec, and optionally
-        trace_ids.
+        DataFrame with columns source, target, support (a fraction in [0, 1]),
+        avg_duration_sec, min_duration_sec, max_duration_sec and, optionally, trace_ids.
     """
     w = Window.partitionBy("trace_id").orderBy("position")
 
@@ -50,8 +50,9 @@ def compute_directly_follows(
     )
 
     if end_time is not None:
-        # end_time attribute is stored as a datetime string (e.g. '2026-01-30 14:27:37');
-        # cast through timestamp to epoch seconds before subtracting.
+        # The end_time attribute is stored as a datetime string (for example
+        # '2026-01-30 14:27:37'), so it is cast to a timestamp and then to epoch seconds
+        # before the subtraction.
         pairs_df = pairs_df.withColumn(
             "duration_sec",
             F.col("attributes").getItem(end_time).cast("timestamp").cast("double") - F.col("start_timestamp").cast("double")

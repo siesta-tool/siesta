@@ -1,9 +1,15 @@
+"""Builders for the index tables of a log: sequence table, activity index, last-checked table,
+pairs index and count table.
+
+Each builder supports a batch mode, which indexes an uploaded log file, and a streaming mode,
+which starts a Spark streaming query that indexes events as they arrive.
+"""
 from typing import Any, Dict, Tuple
 import threading
-import os
 import time
 
 from pyspark.sql import DataFrame, functions as F
+from siesta.core.fileManager import get_file_manager
 from siesta.core.sparkManager import get_spark_session
 from siesta.core.storageFactory import get_storage_manager
 from siesta.model.DataModel import Event, EventConfig
@@ -17,8 +23,8 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-# All-or-nothing steps (StorageManager.begin_indexing_step) and the tables each one writes to.
-# The metadata table is in none of them: update_log_totals derives it from the other tables.
+# Atomic indexing steps (see StorageManager.begin_indexing_step) and the tables each one writes.
+# The metadata table belongs to no step, because update_log_totals derives it from the other tables.
 UPLOAD_STEP = "upload"
 UPLOAD_TABLES = ["sequence_table", "trace_metadata_table", "activity_index",
                  "last_checked_table", "pairs_index", "count_table"]
@@ -28,10 +34,14 @@ STREAM_STEPS = (SEQUENCE_STEP, PAIRS_STEP)
 
 
 def update_log_totals(metadata: MetaData) -> None:
-    """
-    Set the totals of the log (events, traces, pairs, time range) from its tables.
+    """Set the totals of the log (events, traces, pairs, time range) from its stored tables.
 
-    Counting per batch instead would go wrong whenever a batch is repeated or interrupted.
+    The totals are recomputed from the tables rather than accumulated per batch, since
+    accumulation would become incorrect whenever a batch is repeated or interrupted.
+    The metadata object is updated in place but not written to storage.
+
+    Args:
+        metadata: Metadata of the log, updated in place.
     """
     storage = get_storage_manager()
     totals = storage.read_sequence_table(metadata).agg(
@@ -48,24 +58,34 @@ def update_log_totals(metadata: MetaData) -> None:
 
 
 def stream_name(step: str, storage_namespace: str, log_name: str) -> str:
-    """Name of a log's streaming query. Spark requires active query names to be unique,
-    so the log is part of the name and several logs can be streamed at the same time."""
+    """Return the name of a streaming query of a log.
+
+    Spark requires the names of active streaming queries to be unique; including the
+    namespace and log name allows several logs to be streamed concurrently.
+    """
     return f"{step}:{storage_namespace}/{log_name}"
 
 
 def _log_ttq_batch(index_config: Dict, micro_batch_df: DataFrame, batch_id: int, commit_time: float) -> None:
-    """Time-to-Queryable instrumentation (experiment-only, off by default).
+    """Log the time-to-queryable (TTQ) of a micro-batch, for experiments only.
 
-    Emits one per-micro-batch record measuring the delay between when an event
-    was handed to the Kafka producer (its ``_produced_at`` wall-clock marker,
-    carried through as an attribute) and ``commit_time`` -- the moment the
-    CountTable write for this batch completed, i.e. when the batch became
-    visible to detection/stats queries.
+    Emits one record per micro-batch measuring the delay between the moment an event
+    was handed to the Kafka producer (its ``_produced_at`` wall-clock marker, carried
+    as an attribute) and ``commit_time``, the moment the count table write of the batch
+    completed and the batch became visible to detection and statistics queries.
 
-    Enabled only when ``index_config['ttq_logging']`` is truthy, so the normal
-    ingestion path is untouched. ``commit_time`` must be captured by the caller
-    immediately after the CountTable write (no other step in between); the
-    aggregation below runs afterwards and does not affect that measurement.
+    The function is a no-op unless ``index_config['ttq_logging']`` is truthy, so the
+    regular ingestion path is unaffected. The caller must capture ``commit_time``
+    immediately after the count table write; the aggregation performed here runs
+    afterwards and does not affect the measurement. Failures are logged as warnings
+    and never propagate to the ingestion path.
+
+    Args:
+        index_config: Index configuration; reads ``ttq_logging``, ``ttq_lambda`` and
+            ``ttq_log_path``.
+        micro_batch_df: Events of the micro-batch.
+        batch_id: Identifier of the streaming batch.
+        commit_time: Wall-clock time at which the count table write completed.
     """
     if not index_config.get("ttq_logging", False):
         return
@@ -87,16 +107,16 @@ def _log_ttq_batch(index_config: Dict, micro_batch_df: DataFrame, batch_id: int,
         avg_pa = stats["avg_pa"]
         min_pa = stats["min_pa"]
         if not n_events or avg_pa is None or min_pa is None:
-            # No instrumented events in this batch (e.g. warm-up); nothing to log.
+            # The batch contains no instrumented events (e.g. during warm-up).
             return
 
-        # lambda: prefer the marker carried in the payload, else the config hint.
+        # The arrival rate (lambda) carried in the payload takes precedence over the configuration.
         lam = stats["lam"]
         if lam is None:
             lam = index_config.get("ttq_lambda", -1)
 
         batch_ttq_avg = commit_time - float(avg_pa)
-        batch_ttq_tail = commit_time - float(min_pa)  # earliest event = worst case
+        batch_ttq_tail = commit_time - float(min_pa)  # The earliest event has the largest delay.
 
         logger.info(
             f"ttq_batch lambda={lam:g} batch_id={batch_id} n_events={n_events} "
@@ -105,27 +125,31 @@ def _log_ttq_batch(index_config: Dict, micro_batch_df: DataFrame, batch_id: int,
         )
 
         ttq_log_path = index_config.get("ttq_log_path")
-        if ttq_log_path:
-            new_file = not os.path.exists(ttq_log_path)
-            os.makedirs(os.path.dirname(os.path.abspath(ttq_log_path)) or ".", exist_ok=True)
-            with open(ttq_log_path, "a") as fh:
-                if new_file:
-                    fh.write("lambda,batch_id,n_events,avg_ttq,tail_ttq,commit_time\n")
-                fh.write(
-                    f"{lam:g},{batch_id},{n_events},{batch_ttq_avg:.6f},"
-                    f"{batch_ttq_tail:.6f},{commit_time:.6f}\n"
-                )
-    except Exception as e:  # never let instrumentation break ingestion
+        if ttq_log_path:  # Written to <output_dir>/logs; only the base name of the path is used.
+            files = get_file_manager()
+            files.append_csv(
+                files.log_path(ttq_log_path),
+                ["lambda", "batch_id", "n_events", "avg_ttq", "tail_ttq", "commit_time"],
+                [f"{lam:g}", batch_id, n_events, f"{batch_ttq_avg:.6f}", f"{batch_ttq_tail:.6f}", f"{commit_time:.6f}"],
+            )
+    except Exception as e:  # Instrumentation must never interrupt ingestion.
         logger.warning(f"ttq_batch logging failed for batch {batch_id}: {e}")
 
 
 
 def build_sequence_table(index_config: Dict, metadata: MetaData) -> DataFrame | StreamingQuery:
-    """
-    Build the Sequence Table from the log file, supporting both batch and streaming modes.
+    """Build the sequence table of a log in batch or streaming mode.
+
+    In batch mode the configured log file is parsed and stored. In streaming mode a
+    streaming query is started that reads JSON events from the streaming collector path
+    and stores each micro-batch.
+
+    Args:
+        index_config: Index configuration; ``enable_streaming`` selects the mode.
+        metadata: Metadata of the log being indexed.
     
     Returns:
-        DataFrame in batch mode, or tuple of (StreamingQuery, FirstBatchListener) in streaming mode
+        The parsed events in batch mode, or the started StreamingQuery in streaming mode.
     """
     logger.info("Building Sequence Table...")
 
@@ -159,11 +183,11 @@ def build_sequence_table(index_config: Dict, metadata: MetaData) -> DataFrame | 
 
 
 def _missing_in_activity_index(events_df: DataFrame, metadata: MetaData) -> DataFrame:
-    """
-    The given events without those that the activity index must not get (again).
+    """Return the events that are stored in the sequence table but absent from the activity index.
 
-    The stream of a log also sees the changes that uploads made to its sequence table: their
-    events are already in the activity index, or were removed again if the upload failed.
+    The streaming query of a log also observes the changes that uploads made to its sequence
+    table. Events written by an upload are either already in the activity index or, if the
+    upload failed, have been removed from the sequence table again; neither must be indexed.
     """
     storage = get_storage_manager()
 
@@ -181,12 +205,18 @@ def _missing_in_activity_index(events_df: DataFrame, metadata: MetaData) -> Data
 
 
 def build_activity_index(metadata: MetaData, events_df: DataFrame | StreamingQuery) -> DataFrame | StreamingQuery:
-    """
-    Build the Activity index Table from the Sequence Table, supporting both batch and streaming modes.
+    """Build the activity index of a log in batch or streaming mode.
+
+    In streaming mode a streaming query is started that reads the sequence table as a
+    Delta stream and appends each micro-batch to the activity index.
     
     Args:
-        metadata: Metadata configuration
-        events_df: DataFrame (batch) or StreamingQuery (streaming)
+        metadata: Metadata of the log being indexed.
+        events_df: Parsed events (batch mode) or the sequence table StreamingQuery
+            (streaming mode).
+
+    Returns:
+        The input events in batch mode, or the started StreamingQuery in streaming mode.
     """
     logger.info("Building Activity Index Table...")
     
@@ -196,7 +226,7 @@ def build_activity_index(metadata: MetaData, events_df: DataFrame | StreamingQue
 
         sequence_table_df = (get_spark_session().readStream
         .format("delta")
-        .option("skipChangeCommits", "true")  # a rolled back upload
+        .option("skipChangeCommits", "true")  # Ignore commits that rewrite files, such as the rollback of an upload.
         .load(metadata.sequence_table_path)) 
 
         def process_microbatch(batch_df, batch_id):
@@ -221,15 +251,24 @@ def build_activity_index(metadata: MetaData, events_df: DataFrame | StreamingQue
 
 
 def build_pairs_index(index_config: Dict, metadata: MetaData, batch_pairs_index_df: DataFrame | StreamingQuery):
-    """
-    Build the Index Table from the Active pairs table.
+    """Write the pairs extracted from a batch to the pairs index.
+
+    In streaming mode the pairs index is written by the query started in
+    build_last_checked_index_and_count_streamed, so nothing is done here.
+
+    Args:
+        index_config: Index configuration.
+        metadata: Metadata of the log being indexed.
+        batch_pairs_index_df: Pairs of the batch, or a StreamingQuery in streaming mode.
+
+    Returns:
+        The input pairs in batch mode, or None in streaming mode.
     """
     logger.info("Building Index Table...")
-    # Implementation for building index table goes here
     storage = get_storage_manager()
 
     if isinstance(batch_pairs_index_df, StreamingQuery):
-        # Already handled inside build_last_checked_table's foreachBatch
+        # The streaming query of build_last_checked_index_and_count_streamed writes the pairs index.
         logger.info("Pairs index handled by streaming job, skipping.")
         return None
     else:
@@ -238,15 +277,25 @@ def build_pairs_index(index_config: Dict, metadata: MetaData, batch_pairs_index_
 
 
 def build_count_table(index_config: Dict, metadata: MetaData, batch_pairs_index_df: DataFrame):
-    """
-    Build the Count Table from the last checked.
+    """Compute the counts of the pairs extracted from a batch and write them to the count table.
+
+    In streaming mode the count table is written by the query started in
+    build_last_checked_index_and_count_streamed, so nothing is done here.
+
+    Args:
+        index_config: Index configuration.
+        metadata: Metadata of the log being indexed.
+        batch_pairs_index_df: Pairs of the batch, or a StreamingQuery in streaming mode.
+
+    Returns:
+        The computed counts in batch mode, or None in streaming mode.
     """
     logger.info("Building Count Table...")
     
     storage = get_storage_manager()
 
     if isinstance(batch_pairs_index_df, StreamingQuery):
-        # Already handled inside build_last_checked_table's foreachBatch
+        # The streaming query of build_last_checked_index_and_count_streamed writes the count table.
         logger.info("Count table handled by streaming job, skipping.")
         return None
     else:
@@ -258,8 +307,19 @@ def build_count_table(index_config: Dict, metadata: MetaData, batch_pairs_index_
 
 
 def build_last_checked_table(index_config: Dict, metadata: MetaData, batch_activity_index_df: DataFrame) -> Tuple[DataFrame, DataFrame]:
-    """
-    Build Last Checked.
+    """Extract the pairs of a batch and update the last-checked table.
+
+    Only the traces touched by the batch are re-examined, starting from their previous
+    last-checked entries and limited by the configured lookback.
+
+    Args:
+        index_config: Index configuration; ``lookback`` defaults to "7d".
+        metadata: Metadata of the log being indexed.
+        batch_activity_index_df: Events of the batch.
+
+    Returns:
+        A tuple (pairs_df, last_checked_df). pairs_df is cached for the subsequent
+        pairs index and count table writes.
     """
     logger.info("Building Last Checked Table...")
 
@@ -287,8 +347,8 @@ def build_last_checked_table(index_config: Dict, metadata: MetaData, batch_activ
         batch_min_pos=batch_min_pos
     )
 
-    # Cache pairs_df so the expensive cogroup isn't recomputed for
-    # pairs_index and count_table writes that follow.
+    # Cache pairs_df so that the costly cogroup is not recomputed by the subsequent
+    # pairs index and count table writes.
     pairs_df.cache()
 
     storage.write_last_checked_table(last_checked_df, metadata)
@@ -296,10 +356,20 @@ def build_last_checked_table(index_config: Dict, metadata: MetaData, batch_activ
 
 
 def build_last_checked_index_and_count_streamed(index_config: Dict, metadata: MetaData, batch_activity_index_df: StreamingQuery) -> StreamingQuery:
-    """
-    Building the Last Checked, Pairs Index, and Count Tables concurrently.
-    In streaming mode, all three are handled here since pairs_df 
-    only exists transiently inside foreachBatch.
+    """Start the streaming query that maintains the last-checked table, pairs index and count table.
+
+    In streaming mode all three tables are written here, because the pairs of a micro-batch
+    exist only within the foreachBatch function. Each micro-batch is processed as one atomic
+    indexing step, and the log totals in the metadata table are refreshed with it.
+
+    Args:
+        index_config: Index configuration; ``lookback`` defaults to "7d".
+        metadata: Metadata of the log being indexed.
+        batch_activity_index_df: The activity index StreamingQuery (not read; the query
+            reads the sequence table as a Delta stream).
+
+    Returns:
+        The started StreamingQuery.
     """
     logger.info("Building Last Checked Table...")
 
@@ -309,7 +379,7 @@ def build_last_checked_index_and_count_streamed(index_config: Dict, metadata: Me
     sequence_stream_df = (
             get_spark_session().readStream
             .format("delta")
-            .option("skipChangeCommits", "true")  # a rolled back upload
+            .option("skipChangeCommits", "true")  # Ignore commits that rewrite files, such as the rollback of an upload.
             .load(metadata.sequence_table_path)
         )
 
@@ -340,14 +410,14 @@ def build_last_checked_index_and_count_streamed(index_config: Dict, metadata: Me
             batch_min_pos=batch_min_pos
         )
 
-        # Cache pairs_df to avoid recomputing the cogroup for each write.
+        # Cache pairs_df so that the cogroup is not recomputed for each write.
         pairs_df.cache()
 
-        # Write all three tables that depend on pairs here,
-        # since pairs_df only lives inside this foreachBatch scope.
+        # All three tables that depend on the pairs are written here, because pairs_df
+        # exists only within this foreachBatch call.
         storage.write_last_checked_table(last_checked_df, metadata)
-        # Publish the new trace count before the pairs: queries running meanwhile divide by it,
-        # and a stale count would give a support above 1.
+        # The new trace count is published before the pairs, because concurrent queries
+        # divide by it and a stale count would yield a support greater than 1.
         update_log_totals(metadata)
         storage.write_metadata_table(metadata)
         storage.write_pairs_index(new_pairs=pairs_df, metadata=metadata)
@@ -355,9 +425,9 @@ def build_last_checked_index_and_count_streamed(index_config: Dict, metadata: Me
         count_df = extract_counts(pairs_df)
         storage.write_count_table(count_df=count_df, metadata=metadata)
 
-        # Queryability boundary: the CountTable write above is the last of the
-        # five structures to be persisted and is what detection/stats queries
-        # read. Capture the commit instant here, before any further work.
+        # Queryability boundary: the count table write above is the last of the five
+        # index structures to be persisted, and it is the table read by detection and
+        # statistics queries. The commit instant is captured before any further work.
         commit_time = time.time()
 
         pairs_df.unpersist()
@@ -367,7 +437,7 @@ def build_last_checked_index_and_count_streamed(index_config: Dict, metadata: Me
 
         storage.end_indexing_step(metadata, PAIRS_STEP, batch_id)
 
-        # Time-to-Queryable instrumentation (no-op unless ttq_logging is set).
+        # Time-to-queryable instrumentation; a no-op unless ttq_logging is set.
         _log_ttq_batch(index_config, micro_batch_df, batch_id, commit_time)
 
 

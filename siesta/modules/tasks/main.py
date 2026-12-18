@@ -1,3 +1,7 @@
+"""
+Tasks module: inspection, retrieval and cancellation of tasks through the API and the command
+line.
+"""
 import argparse
 import json
 import logging
@@ -15,11 +19,13 @@ TaskState = Literal["queued", "running", "completed", "failed", "cancelled", "in
 
 
 class Tasks(SiestaModule):
-    """Inspect and control the tasks that other modules' requests run as."""
+    """Inspection and control of the tasks that execute the requests of other modules."""
 
     name = "tasks"
     version = "1.0.0"
+    route_prefix = "tasks"
     cli_as_task = False
+    needs_spark = False
 
     def startup(self):
         logger.info("Tasks startup complete.")
@@ -33,7 +39,7 @@ class Tasks(SiestaModule):
         }
 
     # ------------------------------------------------------------------
-    # API entry points
+    # API endpoints
     # ------------------------------------------------------------------
 
     def api_list(
@@ -108,15 +114,16 @@ class Tasks(SiestaModule):
         return JSONResponse({"code": 409, "message": message}, status_code=409)
 
     # ------------------------------------------------------------------
-    # CLI entry point
+    # Command-line interface
     # ------------------------------------------------------------------
 
     def cli_run(self, args: Any, **kwargs: Any) -> Any:
+        """List tasks, or inspect or retrieve the result of a single task."""
         parser = argparse.ArgumentParser(description="Siesta Tasks module")
         action = parser.add_mutually_exclusive_group(required=True)
         action.add_argument("--list", action="store_true", help="List all tasks")
         action.add_argument("--inspect", metavar="PID", help="Show one task")
-        action.add_argument("--retrieve", metavar="PID", help="Print the result of a task, or where its file is")
+        action.add_argument("--retrieve", metavar="PID", help="Print the result of a task, or the path of its result file")
         parsed_args, _ = parser.parse_known_args(args)
 
         manager = get_task_manager()
@@ -144,7 +151,7 @@ class Tasks(SiestaModule):
 
 
 def _public(record: dict) -> dict:
-    """A task record without the details of where things are kept."""
+    """Return a task record without internal details (owning process and result location)."""
     result = record["result"]
     return {
         **{key: value for key, value in record.items() if key not in ("process", "result")},
@@ -153,4 +160,5 @@ def _public(record: dict) -> dict:
 
 
 def _unknown(pid: str) -> JSONResponse:
+    """Return the 404 response for an unknown task."""
     return JSONResponse({"code": 404, "message": f"There is no task {pid}."}, status_code=404)

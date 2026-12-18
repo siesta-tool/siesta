@@ -1,3 +1,8 @@
+"""Selection and process-wide registration of the storage manager.
+
+``StorageManagerFactory`` maps the ``storage_type`` of the system configuration to a
+``StorageManager`` implementation; the instance in use is held in a module-level variable.
+"""
 from typing import Dict, Any, Optional
 from siesta.core.interfaces import StorageManager
 from siesta.storage.S3.S3Manager import S3Manager
@@ -5,14 +10,14 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-# Global storage manager instance
+# The storage manager in use, set by the system manager at startup and on reconfiguration.
 _storage_manager: Optional[StorageManager] = None
 
 def get_storage_manager() -> StorageManager:
-    """Get the global storage manager instance.
-    
-    Returns:
-        The initialized StorageManager instance.
+    """Return the storage manager in use.
+
+    Raises:
+        RuntimeError: If no storage manager has been set.
     """
     if _storage_manager is None:
         raise RuntimeError("StorageManager not initialized. Call startup() first.")
@@ -20,38 +25,39 @@ def get_storage_manager() -> StorageManager:
 
 
 def set_storage_manager(manager: StorageManager) -> None:
-    """Set the global storage manager instance.
-    
+    """Replace the storage manager in use.
+
     Args:
-        manager: The StorageManager instance to set as global.
+        manager: The new storage manager.
     """
     global _storage_manager
     _storage_manager = manager
 
 
 class StorageManagerFactory:
-    """
-    Factory class for creating storage manager instances based on configuration.
-    
-    This allows the framework to dynamically select the appropriate storage backend
-    (S3, Cassandra, PostgreSQL, etc.) without hardcoding dependencies.
+    """Registry of storage manager implementations, keyed by storage type.
+
+    The storage backend is selected from the configuration at runtime, so that further
+    backends can be added through registration without changes to the callers.
     """
     
     _registry: Dict[str, type] = {
         "s3": S3Manager,
-        # Add more storage managers here as they are implemented
+        # Further implementations are registered here as they become available.
         # "cassandra": CassandraManager,
         # "postgres": PostgresManager,
     }
     
     @classmethod
     def register_storage_manager(cls, name: str, manager_class: type) -> None:
-        """
-        Register a new storage manager type.
-        
+        """Register a storage manager implementation under a storage type.
+
         Args:
-            name: Identifier for the storage manager (e.g., "s3", "cassandra")
-            manager_class: Class that implements StorageManager interface
+            name: The storage type (case-insensitive), e.g. ``"s3"``.
+            manager_class: A subclass of ``StorageManager``.
+
+        Raises:
+            TypeError: If ``manager_class`` is not a subclass of ``StorageManager``.
         """
         if not issubclass(manager_class, StorageManager):
             raise TypeError(f"{manager_class} must be a subclass of StorageManager")
@@ -60,19 +66,18 @@ class StorageManagerFactory:
     
     @classmethod
     def create_storage_manager(cls, config: Dict[str, Any]) -> StorageManager:
-        """
-        Create and return a storage manager instance based on configuration.
-        
+        """Instantiate the storage manager registered for the configured storage type.
+
         Args:
-            config: Configuration dictionary that must contain a "storage_type" key
-            spark_manager: The spark manager instance to pass to the storage manager
-            
+            config: The system configuration. ``storage_type`` (case-insensitive) selects the
+                implementation and defaults to ``"s3"``.
+
         Returns:
-            An instance of the appropriate StorageManager implementation
-            
+            A new instance of the selected implementation.
+
         Raises:
-            ValueError: If storage_type is not specified or not recognized
-            RuntimeError: If initialization fails
+            ValueError: If ``storage_type`` is empty or not registered.
+            RuntimeError: If the implementation fails to initialise.
         """
         try:
             storage_type = config.get("storage_type", "s3").lower()
@@ -101,10 +106,5 @@ class StorageManagerFactory:
     
     @classmethod
     def get_available_storage_types(cls) -> list[str]:
-        """
-        Get a list of all registered storage manager types.
-        
-        Returns:
-            List of storage type identifiers
-        """
+        """Return the registered storage types."""
         return list(cls._registry.keys())

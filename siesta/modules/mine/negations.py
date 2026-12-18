@@ -1,21 +1,31 @@
+"""Discover the negative Declare template Not Co-existence.
+
+Not Co-existence is derived as the complement of the Co-existence constraints produced by the
+unordered miner, over the set of all activity pairs of the log.
+"""
 from siesta.core.storageFactory import get_storage_manager
 from siesta.model.StorageModel import MetaData
-from siesta.model.MiningModel import Constraint
 from pyspark.sql import DataFrame
-from pyspark.sql.functions import col, max as _max, lit, coalesce, count_distinct
+from pyspark.sql.functions import col, lit, coalesce, count_distinct
 
 import logging
 logger = logging.getLogger(__name__)
 
 
 def _update_all_activity_pairs(metadata: MetaData) -> tuple[DataFrame, DataFrame]:
-    """
-    Incrementally maintain the all_activity_pairs Delta table.
-    Detects new activities from the current activity index that don't yet
-    appear in the stored pairs table, generates their cross-product pairs,
-    and appends them.
+    """Update the stored table of all activity pairs and return the current and new pairs.
 
-    Returns the up-to-date all_pairs DataFrame (source < target).
+    The pairs are generated from the activities of the current activity index, and the pairs
+    that are absent from the stored table are identified as new. The stored table is then
+    overwritten with the complete set of pairs.
+
+    Args:
+        metadata: Metadata of the log, which locates the activity index and the pairs table.
+
+    Returns:
+        A tuple ``(all_pairs, new_pairs)`` of DataFrames with columns (source, target), each
+        pair in canonical order ``source < target``. ``all_pairs`` holds every pair of the log
+        and ``new_pairs`` holds the pairs that were absent from the stored table.
     """
     storage = get_storage_manager()
 
@@ -24,15 +34,19 @@ def _update_all_activity_pairs(metadata: MetaData) -> tuple[DataFrame, DataFrame
 
     stored_pairs = storage.read_all_activity_pairs(metadata)
 
-    # Current complete pair set (canonical: source < target)
+    # Complete set of pairs, in canonical order source < target.
     current_all_pairs = all_activities.alias("a").crossJoin(all_activities.alias("b")) \
         .filter(col("a.activity") < col("b.activity")) \
-        .select(col("a.activity").alias("source"), col("b.activity").alias("target"))
+        .select(col("a.activity").alias("source"), col("b.activity").alias("target")) \
+        .localCheckpoint(eager=True)
 
-    # New pairs not yet in the stored table
-    new_pairs = current_all_pairs.join(stored_pairs, on=["source", "target"], how="left_anti")
+    # Pairs that are not yet present in the stored table. They are computed eagerly, because
+    # the stored table is overwritten below; a lazy evaluation would read the overwritten
+    # table and find no new pairs.
+    new_pairs = current_all_pairs.join(stored_pairs, on=["source", "target"], how="left_anti") \
+        .localCheckpoint(eager=True)
 
-    # Persist the updated table (full overwrite is cheap for this small table)
+    # The table is small, so it is overwritten in full rather than appended to.
     storage.write_all_activity_pairs(metadata, current_all_pairs)
 
     return current_all_pairs, new_pairs
@@ -40,45 +54,45 @@ def _update_all_activity_pairs(metadata: MetaData) -> tuple[DataFrame, DataFrame
 
 def discover_negations(evolved_df: DataFrame, metadata: MetaData,
                        include_trace_lists: bool = False) -> DataFrame:
-    """
-    Mine not-coexistence constraints: pairs (a,b) that do NOT both appear
-    in a trace.  This is the exact complement of the coexistence template
-    produced by the unordered miner.
+    """Discover the Not Co-existence constraints of the log.
 
-    Two execution modes controlled by ``include_trace_lists``:
+    Not Co-existence(a, b) holds in a trace if ``a`` and ``b`` do not both occur in it. The
+    template is the exact complement of the Co-existence template produced by the unordered
+    miner. Two execution modes are selected by ``include_trace_lists``:
 
-    **Support-only** (``include_trace_lists=False``, default):
-        Computes support as ``(total_traces - coex_count) / total_traces``
-        per pair with a single aggregation + join - no cross-join, no
-        per-trace enumeration.  Returns one row per pair with a
-        ``_support_count`` column (trace_id is NULL).
+    Support-only mode (``include_trace_lists=False``, the default):
+        The support count ``total_traces - coex_count`` of each pair is computed with a single
+        aggregation and join, without a cross join or a per-trace enumeration; the support is
+        this count divided by ``total_traces``. One row is returned per pair, with a
+        ``_support_count`` column and a null ``trace_id``.
 
-    **Trace-list** (``include_trace_lists=True``):
-        Incrementally maintains per-(pair, trace) rows in storage.
-        For evolved traces and newly discovered pairs, scoped cross-joins
-        are used so we never explode the full pairs × traces space
-        unnecessarily.
+    Trace-list mode (``include_trace_lists=True``):
+        One row per (pair, trace) is maintained incrementally in storage. Cross joins are
+        restricted to the evolved traces and to the newly discovered pairs, so that the full
+        product of pairs and traces is not materialised.
 
-    :param evolved_df:  DataFrame[Event] with events after the last mining
-                        timestamp.
-    :param metadata:    MetaData with storage paths and log context.
-    :param include_trace_lists:
-        When True, produce one ConstraintEntry row per (pair, trace).
-        When False, produce one row per pair with ``_support_count``.
-    :return: DataFrame compatible with the mining output pipeline.
+    Args:
+        evolved_df: DataFrame of ``Event`` rows containing all events of the evolved traces.
+        metadata: Metadata of the log, which locates the stored constraints and indices.
+        include_trace_lists: Whether to produce one ``ConstraintEntry`` row per (pair, trace)
+            instead of one row per pair with ``_support_count``.
+
+    Returns:
+        DataFrame of Not Co-existence constraints, compatible with the mining output pipeline.
     """
     storage = get_storage_manager()
 
-    # --- 1. Incrementally maintain all-activity-pairs ----------------------
+    # --- 1. Incremental maintenance of the activity pairs ----------------
     all_pairs, new_pairs = _update_all_activity_pairs(metadata)
 
-    # --- 2. Read current coexistence constraints (already up-to-date) ------
+    # --- 2. Current Co-existence constraints -----------------------------
+    # The unordered miner has already updated them in this mining run.
     unordered = storage.read_unordered_constraints(metadata)
     coex = unordered.filter(col("template") == "coexistence") \
         .select("source", "target", "trace_id")
 
     # ------------------------------------------------------------------
-    # SUPPORT-ONLY MODE
+    # Support-Only Mode
     # ------------------------------------------------------------------
     if not include_trace_lists:
         coex_counts = coex.groupBy("source", "target").agg(
@@ -100,24 +114,25 @@ def discover_negations(evolved_df: DataFrame, metadata: MetaData,
         return not_coex
 
     # ------------------------------------------------------------------
-    # TRACE-LIST MODE  (incremental)
+    # Trace-List Mode (Incremental)
     # ------------------------------------------------------------------
     all_trace_ids = storage.read_activity_index(metadata) \
         .select("trace_id").distinct()
 
-    # Read & materialize old negation constraints before overwriting
+    # The stored constraints are cached and materialised because the same path is overwritten
+    # later in this function.
     old_negation = storage.read_negation_constraints(metadata).cache()
     old_negation.count()
 
     evolved_trace_ids = evolved_df.select("trace_id").distinct()
 
-    # Keep constraints for traces that did NOT evolve AND pairs that are
-    # not brand-new (new pairs need computation across all traces).
+    # Retain the stored constraints of the traces that did not evolve, excluding new pairs,
+    # which are computed below across all traces.
     unchanged = old_negation \
         .join(evolved_trace_ids, on="trace_id", how="left_anti") \
         .join(new_pairs, on=["source", "target"], how="left_anti")
 
-    # -- Evolved traces × ALL pairs (scoped cross-join) --
+    # -- Evolved traces × all pairs (restricted cross join) --
     evolved_combos = all_pairs.crossJoin(evolved_trace_ids)
     evolved_coex = coex.join(evolved_trace_ids, on="trace_id", how="inner")
     new_for_evolved = evolved_combos.join(
@@ -126,8 +141,8 @@ def discover_negations(evolved_df: DataFrame, metadata: MetaData,
      .withColumn("occurrences", lit(None).cast("int")) \
      .select("template", "source", "trace_id", "target", "occurrences")
 
-    # -- New pairs × ALL traces (scoped cross-join) --
-    # Exclude evolved traces (already handled above) to avoid duplicates
+    # -- New pairs × non-evolved traces (restricted cross join) --
+    # The evolved traces are excluded because they were already combined with all pairs above.
     non_evolved_traces = all_trace_ids.join(
         evolved_trace_ids, on="trace_id", how="left_anti"
     )
@@ -140,7 +155,6 @@ def discover_negations(evolved_df: DataFrame, metadata: MetaData,
      .withColumn("occurrences", lit(None).cast("int")) \
      .select("template", "source", "trace_id", "target", "occurrences")
 
-    # Union all three parts
     negation_constraints = unchanged \
         .unionByName(new_for_evolved, allowMissingColumns=True) \
         .unionByName(new_for_new_pairs, allowMissingColumns=True)

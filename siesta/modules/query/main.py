@@ -1,54 +1,38 @@
-import argparse
-from pathlib import Path
-from typing import Annotated, Any, Dict
-from fastapi import Body
-from pydantic import BaseModel, ConfigDict, Field
-from siesta.core.interfaces import SiestaModule, StorageManager
-from pyspark.sql import SparkSession
-from siesta.core.storageFactory import get_storage_manager
-from siesta.core.config import get_system_config
-from siesta.core.logger import timed
-from siesta.model.StorageModel import MetaData
-import json
+"""
+Query module: pattern queries over indexed event logs (statistics, detection and exploration).
+
+The request models are defined in ``siesta.modules.query.config`` and the query processors in
+``siesta.modules.query.processors``.
+"""
 import logging
+from typing import Any, Annotated, Callable, Dict
+
+from fastapi import Body
+from pydantic import BaseModel, ValidationError
+
+from siesta.core.interfaces import SiestaModule, bad_request
+from siesta.core.logger import timed
+from siesta.modules.query.config import DEFAULT_QUERY_CONFIG, QueryConfig, QueryMethodInput  # noqa: F401 (re-exported)
 from siesta.modules.query.processors.detection_query import process_detection_query
 from siesta.modules.query.processors.exploration_query import process_exploration_query
 from siesta.modules.query.processors.stats_query import process_stats_query
 
-
 logger = logging.getLogger(__name__)
 
-
-class QueryMethodInput(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    pattern: str = Field("", description="Pattern string, e.g. 'A B* C' or 'A[pos=?1]+ B[pos=?1+5]'")
-    explore_mode: str = Field("accurate", description="'accurate', 'fast', or 'hybrid'. Used by exploration only")
-    explore_k: int = Field(10, description="Candidates for hybrid exploration (0 = fast mode)")
-
-
-class QueryConfig(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    log_name: str = Field("example_log", description="Name of the indexed log")
-    storage_namespace: str = Field("siesta", description="Storage namespace")
-    method: str = Field("statistics", description="'statistics', 'detection', or 'exploration'. Ignored by API endpoints - set automatically.")
-    query: QueryMethodInput = Field(default_factory=QueryMethodInput, description="Query-specific parameters")
-    support_threshold: float = Field(0.0, description="Minimum support fraction [0,1] for results")
-
-
-DEFAULT_QUERY_CONFIG: Dict[str, Any] = QueryConfig().model_dump()
+# Processor of each query method and the prefix of its timing log entry, keyed by method name.
+METHODS: Dict[str, tuple[Callable, str]] = {
+    "statistics": (process_stats_query, "Stats Query: "),
+    "detection": (process_detection_query, "Detection Query: "),
+    "exploration": (process_exploration_query, "Exploration Query: "),
+}
 
 
 class Querying(SiestaModule):
-    def __init__(self):
-        super().__init__()
+    """Execution of pattern queries over indexed event logs."""
 
     name = "executor"
     version = "1.0.0"
-    spark: SparkSession
-    storage: StorageManager
-    siesta_config: Dict[str, Any]
-    query_config: Dict[str, Any]
-    metadata: MetaData | None
+    route_prefix = "querying"
 
     def startup(self):
         logger.info(f"{self.name} v{self.version} initialized.")
@@ -60,42 +44,49 @@ class Querying(SiestaModule):
             "exploration": ("POST", self.api_exploration),
         }
 
+    def _query(self, method: str, query_config: BaseModel | Dict[str, Any]) -> Any:
+        """Execute a query with the given method.
+
+        The ``method`` field of the configuration is overwritten by ``method``.
+
+        Raises:
+            ValueError: If no query pattern is specified.
+            pydantic.ValidationError: If the configuration is invalid.
+        """
+        config = self.merge_config(QueryConfig, query_config)
+        config["method"] = method
+        if config["query"].get("pattern") is None:
+            raise ValueError("Query pattern not specified in config.")
+        logger.info(config)
+        processor, prefix = METHODS[method]
+        return timed(processor, prefix, config, self.load_metadata(config))
+
+    def _api(self, method: str, query_config: QueryConfig) -> Any:
+        """Execute a query for an API request; invalid requests yield a 400 response body."""
+        try:
+            return self._query(method, query_config)
+        except (ValueError, ValidationError) as e:
+            logger.exception(f"Error processing query config: {e}")
+            return bad_request(f"Invalid query configuration: {e}")
+
     # ------------------------------------------------------------------
-    # CLI entry point
+    # Command-line interface
     # ------------------------------------------------------------------
 
     def cli_run(self, args: Any, **kwargs: Any) -> Any:
+        """Execute the query described in the file given by ``--query_config``."""
         logger.info(f"{self.name} is running with args: {args} and kwargs: {kwargs}")
-
-        self.siesta_config = get_system_config()
-        self.storage = get_storage_manager()
-
-        parser = argparse.ArgumentParser(description="Siesta Query module")
-        parser.add_argument('--query_config', type=str, help='Path to configuration JSON file', required=False)
-
-        parsed_args, _ = parser.parse_known_args(args)
-
-        if not parsed_args.query_config:
-            raise RuntimeError("Config not provided. Use --query_config <path>")
-
-        config_path = parsed_args.query_config
-        if not Path(config_path).exists():
-            raise FileNotFoundError(f"Config file {config_path} not found.")
-
-        try:
-            with open(config_path, 'r') as f:
-                self._load_query_config(json.load(f))
-                logger.info(f"Configuration loaded from {config_path}")
-        except Exception as e:
-            raise RuntimeError(f"Error loading config from {config_path}: {e}")
-
-        result = self._dissect_query(self.query_config)
+        config = self.cli_config(args, "query_config")
+        method = str(config.get("method") or "").lower()
+        if method not in METHODS:
+            raise ValueError(f"Unknown query method '{config.get('method')}'. Use one of: {', '.join(METHODS)}.")
+        result = self._query(method, config)
         if result is not None:
             logger.info(f"Query result: {result}")
         return result
 
     # ------------------------------------------------------------------
-    # API entry points
+    # API endpoints
     # ------------------------------------------------------------------
 
     def api_statistics(self, query_config: Annotated[QueryConfig, Body(
@@ -121,19 +112,7 @@ class Querying(SiestaModule):
         - `query.pattern` *(str)* - pattern string, e.g. `"A B"` or `"A B C"`.
         - `support_threshold` *(float [0,1], default: `0.0`)* - minimum support fraction to include a pair in results.
         """
-        self.siesta_config = get_system_config()
-        self.storage = get_storage_manager()
-
-        config = query_config.model_dump()
-        config["method"] = "statistics"
-        try:
-            self._load_query_config(config)
-            self._load_metadata()
-        except Exception as e:
-            logger.exception(f"Error processing query config: {e}")
-            return {"code": 400, "error": f"Invalid query configuration: {e}"}
-        
-        return timed(process_stats_query, "Stats Query: ", self.query_config, self.metadata)
+        return self._api("statistics", query_config)
 
     def api_detection(self, query_config: Annotated[QueryConfig, Body(
         openapi_examples={
@@ -156,22 +135,10 @@ class Querying(SiestaModule):
         **Request body (`QueryConfig`):**
         - `log_name` *(str, default: `"example_log"`)* - name of the indexed log.
         - `storage_namespace` *(str, default: `"siesta"`)* - storage namespace.
-        - `query.pattern` *(str)* - pattern to detect, e.g. `"A B* C"` or `"A[pos=?1]+ B[pos=?1+5]"`.
+        - `query.pattern` *(str)* - pattern to detect, e.g. `"A B* C"` or `"A[pos=$1]+ B[pos=$1+5]"`.
         - `support_threshold` *(float [0,1], default: `0.0`)* - minimum support of the pattern; below it, no traces are returned.
         """
-        self.siesta_config = get_system_config()
-        self.storage = get_storage_manager()
-
-        config = query_config.model_dump()
-        config["method"] = "detection"
-        try:
-            self._load_query_config(config)
-            self._load_metadata()
-        except Exception as e:
-            logger.exception(f"Error processing query config: {e}")
-            return {"code": 400, "error": f"Invalid query configuration: {e}"}
-
-        return timed(process_detection_query, "Detection Query: ", self.query_config, self.metadata)
+        return self._api("detection", query_config)
 
     def api_exploration(self, query_config: Annotated[QueryConfig, Body(
         openapi_examples={
@@ -198,49 +165,4 @@ class Querying(SiestaModule):
         - `query.explore_k` *(int, default: `10`)* - number of candidates to evaluate accurately in `"hybrid"` mode (`0` = pure fast mode).
         - `support_threshold` *(float [0,1], default: `0.0`)* - minimum support fraction to include a continuation.
         """
-        self.siesta_config = get_system_config()
-        self.storage = get_storage_manager()
-
-        config = query_config.model_dump()
-        config["method"] = "exploration"
-        try:
-            self._load_query_config(config)
-            self._load_metadata()
-        except Exception as e:
-            logger.exception(f"Error processing query config: {e}")
-            return {"code": 400, "error": f"Invalid query configuration: {e}"}
-        
-        return timed(process_exploration_query, "Exploration Query: ", self.query_config, self.metadata)
-
-    # ------------------------------------------------------------------
-    # Shared helpers
-    # ------------------------------------------------------------------
-
-    def _load_query_config(self, config: Dict[str, Any]):
-        if not config.get("method"):
-            raise ValueError("Query method not specified in config.")
-        if config.get("log_name") is None:
-            raise ValueError("Log name not specified in config.")
-        if config.get("query", {}).get("pattern") is None:
-            raise ValueError("Query pattern not specified in config.")
-        self.query_config = DEFAULT_QUERY_CONFIG.copy()
-        self.query_config = self.query_config | config
-        logger.info(self.query_config)
-
-    def _load_metadata(self):
-        self.metadata = MetaData(
-            storage_namespace=self.query_config.get("storage_namespace", "siesta"),
-            log_name=self.query_config.get("log_name", "default_log"),
-            storage_type=self.query_config.get("storage_type", "s3"),
-        )
-        self.metadata = self.storage.read_metadata_table(self.metadata)
-
-    def _dissect_query(self, config: Dict[str, Any]):
-        self._load_metadata()
-        match config.get("method", "").lower():
-            case "statistics":
-                return timed(process_stats_query, "Stats Query: ", config, self.metadata)
-            case "detection":
-                return timed(process_detection_query, "Detection Query: ", config, self.metadata)
-            case "exploration":
-                return timed(process_exploration_query, "Exploration Query: ", config, self.metadata)
+        return self._api("exploration", query_config)

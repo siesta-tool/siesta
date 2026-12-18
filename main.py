@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 
-"""
-This is the main entry point for the Siesta framework. 
-"""
+"""Entry point of the Siesta framework; delegates to ``siesta.siesta.main`` (see that module for usage)."""
 import sys
 from siesta import siesta
 

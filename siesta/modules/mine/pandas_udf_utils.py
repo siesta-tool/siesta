@@ -1,4 +1,4 @@
-"""Shared helpers for the mining pandas grouped-map UDFs.
+"""Provide shared helpers for the grouped-map pandas UDFs of the mining module.
 
 Returning a pandas DataFrame from ``applyInPandas`` under pandas 3.0 + Spark
 4.0.1 can crash the Arrow output serializer with::
@@ -8,22 +8,23 @@ Returning a pandas DataFrame from ``applyInPandas`` under pandas 3.0 + Spark
 raised from ``pyarrow StructArray.from_arrays``. PySpark builds each output
 column with ``pa.Array.from_pandas(series, type=<schema arrow type>)`` and then
 assembles them with ``StructArray.from_arrays``, which requires every column to
-be a contiguous ``Array`` — a ``ChunkedArray`` aborts the task. Two independent
-pandas-3.0 behaviours produce a ``ChunkedArray`` for a *string* output column:
+be a contiguous ``Array``; a ``ChunkedArray`` aborts the task. Two independent
+pandas 3.0 behaviours produce a ``ChunkedArray`` for a string output column:
 
 1. A column whose value is ``None`` for every row is inferred by pandas as
    ``float64`` (all-NaN). Converting that to the schema's ``StringType`` yields a
    ``ChunkedArray`` (and the NaNs would otherwise serialise as the text
-   ``"nan"``). This bites unary branching, where ``target`` is always ``None``.
+   ``"nan"``). This affects unary branching, where ``target`` is always ``None``.
 2. String columns use a PyArrow-backed extension dtype whose storage is a
-   ``ChunkedArray``; when a value is carried through from an input group that
-   spanned several Arrow batches the column becomes multi-chunk.
+   ``ChunkedArray``; when a value is carried over from an input group that
+   spanned several Arrow batches, the column consists of multiple chunks.
 
 Neither is fixed by ``spark.sql.execution.arrow.useLargeVarTypes``. Coercing the
 schema's string/array columns to a plain NumPy ``object`` dtype (with real
 ``None`` for missing values) rematerialises them as a single contiguous buffer
-that serialises to one Arrow ``Array``. Numeric/boolean columns are left alone —
-their all-NaN case already serialises correctly as a nullable Arrow array.
+that serialises to one Arrow ``Array``. Numeric and boolean columns are left
+unchanged, because their all-NaN case already serialises correctly as a nullable
+Arrow array.
 """
 from __future__ import annotations
 
@@ -34,13 +35,20 @@ from pyspark.sql.types import ArrayType, StringType, StructType
 
 
 def sanitize_udf_output(df: pd.DataFrame, schema: StructType) -> pd.DataFrame:
-    """Coerce a grouped-map UDF's string/array output columns to safe dtypes.
+    """Coerce the string and array output columns of a grouped-map UDF to safe dtypes.
 
-    For every ``StringType`` field, force object dtype and replace any missing
-    value (``NaN``/``NaT``/``None``) with Python ``None`` so Arrow sees a proper
-    null instead of a float ``NaN``. For every ``ArrayType`` field, force object
-    dtype to collapse any multi-chunk Arrow backing. This prevents PySpark's
-    Arrow output serializer from receiving a ``ChunkedArray``.
+    Every ``StringType`` field is converted to object dtype, and each missing value
+    (``NaN``, ``NaT`` or ``None``) is replaced with Python ``None`` so that Arrow
+    receives a null instead of a float ``NaN``. Every ``ArrayType`` field is converted
+    to object dtype, which collapses any multi-chunk Arrow backing. This prevents the
+    Arrow output serializer of PySpark from receiving a ``ChunkedArray``.
+
+    Args:
+        df: Output DataFrame of the UDF; it is modified in place.
+        schema: Spark output schema declared for the UDF.
+
+    Returns:
+        The same DataFrame, with the string and array columns coerced.
     """
     for field in schema.fields:
         if isinstance(field.dataType, StringType):
@@ -54,14 +62,23 @@ def sanitize_udf_output(df: pd.DataFrame, schema: StructType) -> pd.DataFrame:
 
 
 def find_chunked_output_columns(df: pd.DataFrame, schema) -> List[str]:
-    """Replicate PySpark's per-column Arrow output conversion; list offenders.
+    """Return the output columns that the PySpark Arrow serializer would reject.
 
-    Mirrors ``ArrowStreamPandasSerializer._create_array``: run the pandas->Arrow
-    converter, drop the mask for Arrow-backed series, and call
-    ``pa.Array.from_pandas`` with the field's Arrow type (tried under both regular
-    and large var-type widths). Returns a human-readable description for every
-    column that comes back as a ``ChunkedArray`` (or raises) — i.e. every column
-    that would trip ``StructArray.from_arrays``. Diagnostic only; never raises.
+    The per-column conversion of ``ArrowStreamPandasSerializer._create_array`` is
+    replicated: the pandas-to-Arrow converter is applied, the mask is omitted for
+    Arrow-backed series, and ``pa.Array.from_pandas`` is called with the Arrow type
+    of the field, under both the regular and the large variable-width types. This
+    function is intended for diagnostics only and never raises.
+
+    Args:
+        df: Output DataFrame of the UDF.
+        schema: Spark output schema declared for the UDF.
+
+    Returns:
+        A human-readable description of every column that is converted to a
+        ``ChunkedArray`` or whose conversion raises, that is, every column that
+        would cause ``StructArray.from_arrays`` to fail. The list is empty if
+        PyArrow or the PySpark internals cannot be imported.
     """
     offenders: List[str] = []
     try:

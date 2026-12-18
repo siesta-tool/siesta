@@ -1,10 +1,12 @@
 """
-Pure-Python unit tests for parse_seql pair-extraction helpers.
+Unit tests for the SeQL parser (``parse_seql``): comparison operators, variable
+binding, and the extraction of responded and auxiliary (info) pairs.
 
-No Spark, no MinIO, no external fixtures - just import and call.
+Requires neither Spark, MinIO nor any fixture.
 
 Tested functions
 ----------------
+- parse_pattern(pattern) and split_pattern_to_list(pattern)
 - extract_responded_pairs(pattern) -> List[RespondedPair]
 - extract_info_pairs(pattern)      -> set of (source_label, target_label, branch_id)
 """
@@ -45,19 +47,21 @@ class TestVariableBinding:
         'A[x=$1] B[y>$1] C[z!=$1+3]',
         'A[x=$1, y<$1]',
         '(A[x=$1] || B[y=$1]) C[z>$1]',
-        'A !X[x>$1] B',              # negated activities neither bind nor use
+        'A !X[x>$1] B',              # Negated activities neither bind nor use variables.
     ])
     def test_valid_bindings(self, pattern):
+        """Each variable is bound by a plain equality before it is used in other constraints."""
         parse_pattern(pattern)
 
     @pytest.mark.parametrize("pattern", [
-        'A[x>$1] B[y=$1]',           # first occurrence is a comparison
+        'A[x>$1] B[y=$1]',           # The first occurrence is a comparison, not a binding.
         'A[x!=$1] B[y=$1]',
-        'A[x=$1+5] B[y=$1]',         # first occurrence carries an offset
-        '(A[x=$1] || B) C[z>$1]',    # unbound in the second alternative
-        'A !X[x=$1] B[y>$1]',        # negated activities do not bind
+        'A[x=$1+5] B[y=$1]',         # The first occurrence carries an offset.
+        '(A[x=$1] || B) C[z>$1]',    # The variable is unbound in the second alternative.
+        'A !X[x=$1] B[y>$1]',        # Negated activities do not bind variables.
     ])
     def test_use_before_binding_raises(self, pattern):
+        """A variable whose first occurrence is not a plain equality binding is rejected."""
         with pytest.raises(SyntaxError):
             parse_pattern(pattern)
 
@@ -68,7 +72,7 @@ class TestVariableBinding:
 
 class TestExtractRespondedPairs:
 
-    # ── simple sequences ──────────────────────────────────────────────
+    # ── Simple sequences ──────────────────────────────────────────────
 
     def test_two_event_sequence(self):
         pairs = extract_responded_pairs("A B")
@@ -83,7 +87,7 @@ class TestExtractRespondedPairs:
 
     def test_three_event_sequence_gives_all_forward_pairs(self):
         pairs = extract_responded_pairs("A B C")
-        # Expects (A,B), (A,C), (B,C) - all in branch 0
+        # The expected pairs are (A,B), (A,C) and (B,C), all in branch 0.
         assert len(pairs) == 3
         keys = [(p.source.label, p.target.label) for p in pairs]
         assert ("A", "B") in keys
@@ -92,7 +96,7 @@ class TestExtractRespondedPairs:
         assert all(p.branch_id == 0 for p in pairs)
 
     def test_no_backward_pairs(self):
-        """Pairs must be forward-only (source comes before target)."""
+        """Pairs are forward only: the source precedes the target."""
         pairs = extract_responded_pairs("A B C")
         keys = [(p.source.label, p.target.label) for p in pairs]
         assert ("B", "A") not in keys
@@ -121,15 +125,15 @@ class TestExtractRespondedPairs:
         assert b1[0].target.label == "C"
 
     def test_or_in_sequence_each_branch_has_three_pairs(self):
-        # A (B||C) D -> branch 0: ABD -> (A,B),(A,D),(B,D)
-        #              branch 1: ACD -> (A,C),(A,D),(C,D)
+        # A (B||C) D expands to branch 0: A B D, yielding (A,B), (A,D), (B,D),
+        #                   and branch 1: A C D, yielding (A,C), (A,D), (C,D).
         pairs = extract_responded_pairs("A (B||C) D")
         b0 = [(p.source.label, p.target.label) for p in pairs if p.branch_id == 0]
         b1 = [(p.source.label, p.target.label) for p in pairs if p.branch_id == 1]
         assert set(b0) == {("A", "B"), ("A", "D"), ("B", "D")}
         assert set(b1) == {("A", "C"), ("A", "D"), ("C", "D")}
 
-    # ── quantifiers ───────────────────────────────────────────────────
+    # ── Quantifiers ───────────────────────────────────────────────────
 
     def test_star_source_quantifier(self):
         pairs = extract_responded_pairs("A* B")
@@ -149,7 +153,7 @@ class TestExtractRespondedPairs:
         assert pairs[0].target_quantifier == Quantifier.PLUS
 
     def test_star_and_plus_together(self):
-        # A* B+ C -> pairs: (A*,B+,?), (A*,C), (B+,C)
+        # A* B+ C yields the pairs (A*, B+), (A*, C) and (B+, C).
         pairs = extract_responded_pairs("A* B+ C")
         keys = [(p.source.label, p.target.label) for p in pairs]
         assert ("A", "B") in keys
@@ -159,10 +163,10 @@ class TestExtractRespondedPairs:
         assert ab.source_quantifier == Quantifier.STAR
         assert ab.target_quantifier == Quantifier.PLUS
 
-    # ── negation ──────────────────────────────────────────────────────
+    # ── Negation ──────────────────────────────────────────────────────
 
     def test_negation_pair_endpoints(self):
-        """Negated activity is not a pair endpoint; only A and C are."""
+        """A negated activity is not a pair endpoint; only A and C are."""
         pairs = extract_responded_pairs("A !B C")
         assert len(pairs) == 1
         p = pairs[0]
@@ -176,18 +180,18 @@ class TestExtractRespondedPairs:
         assert p.forbidden_between[0].label == "B"
 
     def test_negation_outside_pair_no_forbidden(self):
-        """Negated activity after all positive activities is not forbidden-between."""
+        """A negated activity after all positive activities is not forbidden between any pair."""
         pairs = extract_responded_pairs("A B !C")
         ab = next(p for p in pairs if p.source.label == "A" and p.target.label == "B")
         assert ab.forbidden_between == ()
 
     def test_negation_only_on_adjacent_pair(self):
-        """A !X C D: X constrains the A-C gap only; X between C and D is allowed."""
+        """A !X C D: X is forbidden only between A and C; X between C and D is permitted."""
         fb = {p.short(): p.forbidden_labels() for p in extract_responded_pairs("A !X C D")}
         assert fb == {"AC": ("X",), "AD": (), "CD": ()}
 
     def test_negation_not_attached_across_optional_activity(self):
-        """A !X B* C: (A,C) is not adjacent, so it carries no forbidden set."""
+        """A !X B* C: (A, C) is not an adjacent pair, so it carries no forbidden activities."""
         fb = {p.short(): p.forbidden_labels() for p in extract_responded_pairs("A !X B* C")}
         assert fb == {"AB": ("X",), "AC": (), "BC": ()}
 
@@ -197,7 +201,7 @@ class TestExtractRespondedPairs:
         forbidden_labels = {a.label for a in ad.forbidden_between}
         assert forbidden_labels == {"B", "C"}
 
-    # ── attributes ────────────────────────────────────────────────────
+    # ── Attributes ────────────────────────────────────────────────────
 
     def test_attribute_constraint_preserved_in_source(self):
         pairs = extract_responded_pairs('A[resource="r1"] B')
@@ -217,7 +221,7 @@ class TestExtractRespondedPairs:
 
 class TestExtractInfoPairs:
 
-    # ── no info pairs ─────────────────────────────────────────────────
+    # ── Patterns without auxiliary pairs ──────────────────────────────
 
     def test_plain_sequence_empty(self):
         info = extract_info_pairs("A B")
@@ -227,7 +231,7 @@ class TestExtractInfoPairs:
         info = extract_info_pairs("A B C")
         assert info == set()
 
-    # ── attribute constraints generate self-pairs ──────────────────────
+    # ── Self-pairs generated by attribute constraints ──────────────────
 
     def test_literal_attr_generates_self_pair(self):
         info = extract_info_pairs('A[resource="r1"] B')
@@ -235,7 +239,7 @@ class TestExtractInfoPairs:
 
     def test_literal_attr_only_constrained_activity(self):
         info = extract_info_pairs('A[resource="r1"] B')
-        # B has no constraints -> no (B,B) pair
+        # B has no constraints, so no (B, B) pair is generated.
         assert ("B", "B", 0) not in info
 
     def test_two_constrained_activities(self):
@@ -243,7 +247,7 @@ class TestExtractInfoPairs:
         assert ("A", "A", 0) in info
         assert ("B", "B", 0) in info
 
-    # ── quantifiers generate self-pairs ───────────────────────────────
+    # ── Self-pairs generated by quantifiers ───────────────────────────
 
     def test_star_generates_self_pair(self):
         info = extract_info_pairs("A* B")
@@ -254,11 +258,11 @@ class TestExtractInfoPairs:
         assert ("A", "A", 0) in info
 
     def test_one_quantifier_no_self_pair(self):
-        """ONE activities without constraints must not produce self-pairs."""
+        """Activities with the quantifier ONE and no constraints produce no self-pairs."""
         info = extract_info_pairs("A B")
         assert len([x for x in info if x[0] == "A"]) == 0
 
-    # ── negation generates self-pairs ─────────────────────────────────
+    # ── Self-pairs generated by negation ──────────────────────────────
 
     def test_negated_activity_generates_self_pair(self):
         info = extract_info_pairs("A !B C")
@@ -266,38 +270,39 @@ class TestExtractInfoPairs:
 
     def test_negated_activity_self_pair_only_before_gap(self):
         info = extract_info_pairs("A !B C")
-        # A precedes the gap: (A, A) fetches the last A before a B-free
-        # stretch.  C follows it and needs no self-pair.
+        # A precedes the gap, so (A, A) retrieves the last A before a stretch
+        # without B. C follows the gap and requires no self-pair.
         assert ("A", "A", 0) in info
         assert ("C", "C", 0) not in info
 
-    # ── anchors of a negation gap ─────────────────────────────────────
+    # ── Anchors of a negation gap ─────────────────────────────────────
 
     def test_gap_anchored_to_required_predecessor(self):
         info = extract_info_pairs("A !X C")
         assert {("A", "X", 0), ("A", "A", 0), ("X", "X", 0)} <= info
-        assert ("X", "C", 0) not in info      # A precedes the gap in every match
+        assert ("X", "C", 0) not in info      # A precedes the gap in every match.
 
     def test_gap_anchor_walks_past_optional_predecessor(self):
-        """A B* !X C : without B, A is the activity right before the gap."""
+        """A B* !X C: when B is absent, A immediately precedes the gap and also anchors it."""
         info = extract_info_pairs("A B* !X C")
         assert {("B", "X", 0), ("A", "X", 0), ("B", "B", 0), ("A", "A", 0)} <= info
         assert ("X", "C", 0) not in info
 
     def test_gap_anchor_stops_at_first_required_predecessor(self):
+        """A B !X C: B is required, so A never precedes the gap directly and does not anchor it."""
         info = extract_info_pairs("A B !X C")
         assert {("B", "X", 0), ("B", "B", 0)} <= info
         assert ("A", "X", 0) not in info
         assert ("A", "A", 0) not in info
 
     def test_leading_gap_anchored_to_successors(self):
-        """!X A* C D : the first activity after X is A, or C without A."""
+        """!X A* C D: the first activity after X is A, or C when A is absent."""
         info = extract_info_pairs("!X A* C D")
         assert {("X", "A", 0), ("X", "C", 0)} <= info
         assert ("X", "D", 0) not in info
 
     def test_optional_predecessors_also_anchor_successor(self):
-        """A* !X C : without A the gap is leading, so C anchors X too."""
+        """A* !X C: when A is absent the gap is leading, so C also anchors X."""
         info = extract_info_pairs("A* !X C")
         assert {("A", "X", 0), ("X", "C", 0)} <= info
 
@@ -311,7 +316,7 @@ class TestExtractInfoPairs:
         assert {("A", "X", 0), ("B", "Y", 0), ("A", "A", 0), ("B", "B", 0)} <= info
         assert ("A", "Y", 0) not in info
 
-    # ── OR branches give branch-scoped self-pairs ─────────────────────
+    # ── Branch-scoped self-pairs in OR branches ───────────────────────
 
     def test_or_attr_branch_zero_self_pair(self):
         info = extract_info_pairs('(A[resource="r1"]||B) C')
@@ -321,37 +326,38 @@ class TestExtractInfoPairs:
         info = extract_info_pairs('(A[resource="r1"]||B) C')
         assert ("B", "B", 1) not in info
 
-    # ── combined ──────────────────────────────────────────────────────
+    # ── Combined constraints ──────────────────────────────────────────
 
     def test_attr_and_negation_combined(self):
         info = extract_info_pairs('A[resource="r1"] !B C')
         assert ("A", "A", 0) in info
         assert ("B", "B", 0) in info
 
-    # ── wildcard pairs for activities that can match alone ───────────
+    # ── Wildcard pairs for activities that can match alone ───────────
 
     def test_leading_negation_lone_plus(self):
-        """!A B+ : B is the only positive -> (*,B) and (B,*)."""
+        """!A B+: B is the only positive activity, so the wildcard pairs (*, B) and (B, *) are generated."""
         info = extract_info_pairs("!A B+")
         assert ("*", "B", 0) in info
         assert ("B", "*", 0) in info
-        assert ("A", "B", 0) in info          # anchors the negated A
+        assert ("A", "B", 0) in info          # Anchors the negated A.
         assert extract_responded_pairs("!A B+") == []
 
     def test_single_activity_pattern(self):
         assert extract_info_pairs("A") == {("*", "A", 0), ("A", "*", 0)}
 
     def test_wildcard_when_partner_is_optional(self):
-        """A B* : the B-less variant leaves A alone."""
+        """A B*: in the variant without B, A occurs alone and therefore requires wildcard pairs."""
         info = extract_info_pairs("A B*")
         assert ("*", "A", 0) in info and ("A", "*", 0) in info
-        assert ("*", "B", 0) not in info      # A is required
+        assert ("*", "B", 0) not in info      # A is required, so B never occurs alone.
 
     def test_no_wildcard_with_required_partner(self):
         info = extract_info_pairs("A !X B+")
         assert not any("*" in (s, t) for s, t, _ in info)
 
     def test_wildcard_scoped_to_branch(self):
+        """In A B || C, only branch 1 consists of a single activity, so only it has wildcard pairs."""
         info = extract_info_pairs("A B || C")
         assert ("*", "C", 1) in info and ("C", "*", 1) in info
         assert not any("*" in (s, t) for s, t, b in info if b == 0)
@@ -361,5 +367,5 @@ class TestExtractInfoPairs:
 
     def test_plus_and_attr_same_activity(self):
         info = extract_info_pairs('A[resource="r1"]+ B')
-        # A is PLUS with a constraint -> still just one (A,A,0) self-pair
+        # A has both the PLUS quantifier and a constraint; both are served by the (A, A, 0) self-pair.
         assert ("A", "A", 0) in info

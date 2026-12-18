@@ -1,3 +1,8 @@
+"""Discover discriminative ordered constraints that distinguish target traces from the rest.
+
+The input constraints are per-trace ordered constraints and the traces are labelled by
+``trace_labels.resolve_trace_labels``.
+"""
 import json
 from pyspark.sql import DataFrame, functions as F
 
@@ -8,9 +13,22 @@ def discover_rare_rules(
     trace_count: int,
     support_pct: float = 0.1,
 ) -> list:
-    """
-    Find constraints that are rare overall but appear in target traces.
-    Returns a list of dicts: {source, target, template, trace_ids}.
+    """Return the constraints that are rare in the log but occur in target traces.
+
+    A pair (source, target) is rare if it is satisfied in at most
+    ``support_pct * trace_count`` traces, across all its templates.
+
+    Args:
+        ordered_constraints_df: Per-trace constraints with columns source, target,
+            template and trace_id.
+        trace_labels: DataFrame with columns (trace_id, label); unlabelled traces are
+            treated as label 0.
+        trace_count: Total number of traces in the log.
+        support_pct: Maximum support, as a fraction of the traces, of a rare pair.
+
+    Returns:
+        A list of dictionaries with keys source, target, template and trace_ids, where
+        trace_ids lists the target traces (label 1) that satisfy the constraint.
     """
     support_df = ordered_constraints_df.groupBy("source", "target").agg(
         F.countDistinct("trace_id").alias("support")
@@ -41,10 +59,26 @@ def discover_targeted_rules(
     support_threshold: float = 0.8,
     filtering_support: float = 1.0,
 ) -> list:
-    """
-    Find constraints that predominantly belong to target traces and appear
-    in at least support_threshold fraction of target traces.
-    Returns a list of dicts: {source, target, template, trace_ids}.
+    """Return the constraints that occur predominantly and frequently in target traces.
+
+    A pair (source, target) is selected if at least ``filtering_support`` of the traces
+    that satisfy it are target traces, and if it is satisfied in at least
+    ``support_threshold`` of the target traces.
+
+    Args:
+        ordered_constraints_df: Per-trace constraints with columns source, target,
+            template and trace_id.
+        trace_labels: DataFrame with columns (trace_id, label); unlabelled traces are
+            treated as label 0.
+        target_label: Label value that identifies the target traces.
+        support_threshold: Minimum fraction of the target traces that must satisfy a pair.
+        filtering_support: Minimum fraction of the traces satisfying a pair that must be
+            target traces.
+
+    Returns:
+        A list of dictionaries with keys source, target, template and trace_ids, where
+        trace_ids lists ``{trace_id, label}`` objects for every trace, target or not, that
+        satisfies the constraint.
     """
     target_trace_count = trace_labels.filter(F.col("label") == target_label).count()
 
@@ -87,5 +121,6 @@ def discover_targeted_rules(
 
 
 def save_dm_results(result_list: list, output_path: str) -> None:
+    """Write the discovered rules to ``output_path`` as an indented JSON array."""
     with open(output_path, "w") as f:
         json.dump(result_list, f, indent=2)

@@ -1,33 +1,32 @@
-"""
-Pure-Python unit tests for the CEP adapter: find_occurrences_dsl().
+"""Unit tests for the CEP adapter function find_occurrences_dsl().
 
-No Spark, no MinIO, no external fixtures.  Feeds synthetic event lists
-directly to the adapter and verifies match indices.
+The tests run in pure Python and require neither Spark nor MinIO. Synthetic event lists are
+passed directly to the adapter, and the returned match indices are verified.
 
-NOTE ON INDEX SEMANTICS
------------------------
-``find_occurrences_dsl`` returns the 0-based position of each matched
-event in the input ``sequence`` list, for Kleene patterns (+ or *) too:
-``A+ B`` on ``[A, A, B]`` returns ``[0, 1, 2]``.  (The adapter stamps each
-event with its position; OpenCEP's own event index is a creation counter
-that also advances for Kleene aggregates and so drifts from positions.)
+Index semantics:
+    ``find_occurrences_dsl`` returns the 0-based position of each matched event in the input
+    ``sequence`` list, including for Kleene patterns (+ or *): ``A+ B`` on ``[A, A, B]``
+    returns ``[0, 1, 2]``. The adapter stamps each event with its position, because the
+    event index of OpenCEP is a creation counter that also advances for Kleene aggregates
+    and therefore diverges from the positions.
 
-Event dict helpers
-------------------
-  mk_event(name, **attrs)  -> {"name": name, **attrs}
-  run(pattern, *events)    -> find_occurrences_dsl result (returnAll=False)
+Helpers:
+    mk_event(name, **attrs): Returns the event dictionary {"name": name, **attrs}.
+    run(pattern, *events): Returns the result of find_occurrences_dsl (returnAll=False).
 """
 import pytest
 from siesta.modules.query.CEP_adapter import find_occurrences_dsl
 
 
-# -- helpers ----------------------------------------------------------
+# -- Helpers ----------------------------------------------------------
 
 def mk_event(name: str, **attrs) -> dict:
+    """Return an event dictionary with the given activity name and attributes."""
     return {"name": name, **attrs}
 
 
 def run(pattern: str, *events: dict, returnAll=False) -> list:
+    """Match the pattern against the events and return the matched positions."""
     seq = [e["name"] for e in events]
     return find_occurrences_dsl(seq, pattern, returnAll=returnAll, events=list(events))
 
@@ -71,18 +70,16 @@ class TestSimpleSequence:
 
 
 # =====================================================================
-# 2. Kleene* (STAR) -- zero-or-more
+# 2. Kleene* (STAR): zero or more occurrences
 #
-# OpenCEP KleeneClosure assigns internal index slots to the aggregated
-# event itself; this causes the returned indices to skip values relative
-# to plain-sequence matches.  The values below are regression guards
-# verified against the current engine.
+# The expected values are regression guards verified against the current
+# engine. Returned indices are input positions (see the module docstring).
 # =====================================================================
 
 class TestKleeneStar:
 
     def test_star_zero_occurrences(self):
-        """A* B with only [B] -> matches B at index 0 (zero-A branch)."""
+        """A* B on [B] matches B at index 0 through the zero-A branch."""
         result = run("A* B", mk_event("B"))
         assert result == [0]
 
@@ -91,12 +88,12 @@ class TestKleeneStar:
         assert result == [0, 1]
 
     def test_star_two_occurrences(self):
-        # Both A events captured
+        # Both A events are captured by the closure.
         result = run("A* B", mk_event("A"), mk_event("A"), mk_event("B"))
         assert result == [0, 1, 2]
 
     def test_star_in_sequence_zero_before_bc(self):
-        """A* B C on [B, C] -> zero-A branch: B at 0, C at 1."""
+        """A* B C on [B, C] matches B at 0 and C at 1 through the zero-A branch."""
         result = run("A* B C", mk_event("B"), mk_event("C"))
         assert result == [0, 1]
 
@@ -105,27 +102,26 @@ class TestKleeneStar:
         assert result == [0, 1, 2]
 
     def test_star_prefers_longer_match_first(self):
-        """When both branches match, the one with the earliest start wins."""
-        # A+ branch: A->0, B->1 (start=0); zero-A branch: B->1 (start=1)
-        # Start 0 < 1 so A+ branch is chosen
+        """When both branches match, the match with the earliest start is returned."""
+        # The A+ branch matches A at 0 and B at 1 (start 0); the zero-A branch matches B at 1
+        # (start 1). The A+ branch therefore takes precedence.
         result = run("A* B", mk_event("A"), mk_event("B"))
         assert result == [0, 1]
 
     def test_star_returnall(self):
-        """returnAll with STAR on [A, B, B].
-        A+ branch -> [0,1]; then the zero-A branch matches the last B."""
+        """With returnAll, A* B on [A, B, B] yields [0, 1], then [2] via the zero-A branch."""
         results = run("A* B", mk_event("A"), mk_event("B"), mk_event("B"), returnAll=True)
         assert results == [[0, 1], [2]]
 
 
 # =====================================================================
-# 3. Kleene+ (PLUS) -- one-or-more
+# 3. Kleene+ (PLUS): one or more occurrences
 # =====================================================================
 
 class TestKleenePlus:
 
     def test_plus_zero_no_match(self):
-        """A+ B requires at least one A; [B] alone must not match."""
+        """A+ B requires at least one A, so [B] does not match."""
         result = run("A+ B", mk_event("B"))
         assert result == []
 
@@ -169,7 +165,7 @@ class TestOrAlternation:
         assert result == [0, 1, 2]
 
     def test_or_in_sequence_no_match(self):
-        """Missing the middle element -> no match."""
+        """Without the middle event the pattern does not match."""
         result = run("A (B||D) C", mk_event("A"), mk_event("C"))
         assert result == []
 
@@ -178,7 +174,7 @@ class TestOrAlternation:
         assert result == [0, 1]
 
     def test_or_both_branches_match_returns_first(self):
-        """[A, B, C]: both A->C and B->C match; A->C has lower start index."""
+        """On [A, B, C] both A C and B C match; A C is returned because it starts first."""
         result = run(
             "(A||B) C",
             mk_event("A"), mk_event("B"), mk_event("C"),
@@ -193,36 +189,36 @@ class TestOrAlternation:
 class TestNegation:
 
     def test_negated_event_absent_matches(self):
-        """A !X C on [A, C] -- X absent -> match."""
+        """A !X C matches [A, C], since X is absent."""
         result = run("A !X C", mk_event("A"), mk_event("C"))
         assert result != []
         assert 0 in result
 
     def test_negated_event_present_no_match(self):
-        """A !X C on [A, X, C] -- X between A and C -> no match."""
+        """A !X C does not match [A, X, C], since X occurs between A and C."""
         result = run("A !X C", mk_event("A"), mk_event("X"), mk_event("C"))
         assert result == []
 
     def test_negated_event_different_event_still_matches(self):
-        """A !X C on [A, B, C] -- B (not X) is between them -> match."""
+        """A !X C matches [A, B, C], since the event between A and C is not X."""
         result = run("A !X C", mk_event("A"), mk_event("B"), mk_event("C"))
         assert result != []
         assert 0 in result
         assert 2 in result
 
     def test_negation_at_end_no_match_when_present(self):
-        """A B !X on [A, B, X]: X in the window -> no match."""
+        """A B !X does not match [A, B, X], since X occurs after B."""
         result = run("A B !X", mk_event("A"), mk_event("B"), mk_event("X"))
         assert result == []
 
     def test_negation_at_end_matches_when_absent(self):
-        """A B !X on [A, B]: X absent -> match."""
+        """A B !X matches [A, B], since X is absent."""
         result = run("A B !X", mk_event("A"), mk_event("B"))
         assert result == [0, 1]
 
 
 # =====================================================================
-# 6. Attribute -- literal string constraints
+# 6. Attributes: literal string constraints
 #
 # Multiple constraints on one activity use comma-separated syntax:
 #   A[resource="r1",role="clerk"]
@@ -247,7 +243,7 @@ class TestAttributeLiteral:
         assert result == []
 
     def test_attr_multiple_constraints_both_satisfied(self):
-        # Comma-separated constraints inside a single bracket
+        # Several constraints are given comma-separated within a single bracket.
         result = run(
             'A[resource="r1",role="clerk"] B',
             mk_event("A", resource="r1", role="clerk"),
@@ -288,7 +284,7 @@ class TestAttributeLiteral:
         assert result == [0, 1]
 
     def test_attr_absent_key_no_match(self):
-        """Attribute key not present in event dict -> get() returns None -> mismatch."""
+        """An attribute missing from the event is None and does not satisfy the constraint."""
         result = run(
             'A[resource="r1"] B',
             mk_event("A"),
@@ -298,7 +294,7 @@ class TestAttributeLiteral:
 
 
 # =====================================================================
-# 7. Attribute -- variable cross-event references
+# 7. Attributes: variable references across events
 # =====================================================================
 
 class TestAttributeVarRef:
@@ -320,7 +316,7 @@ class TestAttributeVarRef:
         assert result == []
 
     def test_var_ref_with_positive_offset_match(self):
-        """A[cost=$1] B[cost=$1+5]: B's cost must equal A's cost + 5."""
+        """In A[cost=$1] B[cost=$1+5], the cost of B must equal the cost of A plus 5."""
         result = run(
             'A[cost=$1] B[cost=$1+5]',
             mk_event("A", cost="5"),
@@ -362,7 +358,7 @@ class TestAttributeVarRef:
 class TestNamedVariables:
 
     def test_cross_attribute_binding_match(self):
-        """A[x=$1] B[y=$1]: B.y must equal A.x (not A.y)."""
+        """In A[x=$1] B[y=$1], B.y must equal A.x rather than A.y."""
         result = run(
             'A[x=$1] B[y=$1]',
             mk_event("A", x="v", y="other"),
@@ -379,7 +375,7 @@ class TestNamedVariables:
         assert result == []
 
     def test_variable_number_is_arbitrary(self):
-        """$7 is just a name: it does not refer to the 7th activity."""
+        """A variable number is only a name; $7 does not refer to the seventh activity."""
         result = run(
             'A B[x=$7] C[x=$7]',
             mk_event("A", x="other"),
@@ -389,6 +385,7 @@ class TestNamedVariables:
         assert result == [0, 1, 2]
 
     def test_binding_is_not_first_activity(self):
+        """A variable is bound by the activity that declares it, not by the first activity."""
         result = run(
             'A B[r=$1] C[r=$1]',
             mk_event("A", r="r1"),
@@ -456,6 +453,7 @@ class TestNamedVariables:
         assert result == expected
 
     def test_ordering_non_numeric_is_lexicographic(self):
+        """Non-numeric values are compared lexicographically."""
         result = run(
             'A[day=$1] B[day>$1]',
             mk_event("A", day="2024-01-05"),
@@ -464,24 +462,25 @@ class TestNamedVariables:
         assert result == [0, 1]
 
     def test_missing_attribute_never_satisfies(self):
+        """A missing attribute satisfies neither an equality nor an inequality constraint."""
         assert run('A[x=$1] B[x!=$1]', mk_event("A", x="v"), mk_event("B")) == []
         assert run('A[x=$1] B[x=$1]', mk_event("A"), mk_event("B")) == []
 
     def test_binding_per_or_branch(self):
-        """Each OR alternative binds $1 on its own activity."""
+        """Each OR alternative binds $1 to an attribute of its own activity."""
         pattern = '(A[r=$1] || B[s=$1]) C[t=$1]'
         assert run(pattern, mk_event("B", s="v"), mk_event("C", t="v")) == [0, 1]
         assert run(pattern, mk_event("A", r="v"), mk_event("C", t="v")) == [0, 1]
         assert run(pattern, mk_event("B", s="v"), mk_event("C", t="w")) == []
 
     def test_star_omitted_binding_moves_to_next_occurrence(self):
-        """With B* absent, C's 'x=$1' binds and D is compared against it."""
+        """If B* matches no event, $1 is bound by C and D is compared against it."""
         pattern = 'A B[x=$1]* C[x=$1] D[x=$1]'
         events = (mk_event("A"), mk_event("C", x="v"), mk_event("D", x="v"))
         assert run(pattern, *events) == [0, 1, 2]
 
     def test_variable_use_inside_kleene_all_iterations(self):
-        """A[x=$1] B[x=$1]+ C: every B in the closure must carry A's x."""
+        """In A[x=$1] B[x=$1]+ C, every B in the closure must carry the x value of A."""
         ok = run('A[x=$1] B[x=$1]+ C',
                  mk_event("A", x="1"), mk_event("B", x="1"), mk_event("C"))
         assert ok != []
@@ -490,21 +489,21 @@ class TestNamedVariables:
         assert bad == []
 
     def test_variable_bound_inside_kleene(self):
-        """Binding inside a '+' takes the closure's first iteration."""
+        """A variable bound inside a Kleene+ takes its value from the first iteration."""
         ok = run('A[x=$1]+ B[x=$1]', mk_event("A", x="2"), mk_event("B", x="2"))
         assert ok != []
         bad = run('A[x=$1]+ B[x=$1]', mk_event("A", x="1"), mk_event("B", x="2"))
         assert bad == []
 
     def test_nested_sequence_in_or_with_negation(self):
-        """T (!R L D || D): the chosen alternative is spliced into the sequence."""
+        """In T (!R L D || D), the matching alternative is spliced into the enclosing sequence."""
         pattern = 'T (!R L D || D)'
         assert run(pattern, mk_event("T"), mk_event("L"), mk_event("D")) == [0, 1, 2]
         assert run(pattern, mk_event("T"), mk_event("R"), mk_event("L"),
                    mk_event("D")) == [0, 3]
 
     def test_star_omitted_binding_with_comparison_no_match(self):
-        """With B* absent, C would compare $1 before binding it: no match."""
+        """If B* matches no event, C compares $1 before it is bound, so no match is found."""
         pattern = 'A B[x=$1]* C[x>$1]'
         events = (mk_event("A"), mk_event("C", x="5"))
         assert run(pattern, *events) == []
@@ -525,7 +524,7 @@ class TestAttributeInOrBranch:
         assert result == [0, 1]
 
     def test_first_branch_attr_mismatch_no_second_b_no_match(self):
-        """A has wrong resource; no B present either -> no match."""
+        """Neither alternative matches: A has a different resource and no B is present."""
         result = run(
             '(A[resource="r2"]||B) C',
             mk_event("A", resource="r1"),
@@ -542,7 +541,7 @@ class TestAttributeInOrBranch:
         assert result == [0, 1]
 
     def test_both_branches_can_match(self):
-        """[A(r1), B, C]: both A->C and B->C match; first-by-start wins."""
+        """On [A(r1), B, C] both alternatives match; the match that starts first is returned."""
         result = run(
             '(A[resource="r1"]||B) C',
             mk_event("A", resource="r1"),
@@ -560,7 +559,7 @@ class TestAttributeInOrBranch:
 class TestStarWithAttribute:
 
     def test_star_with_attr_zero_branch_no_attr_check(self):
-        """A[resource="r1"]* B on [B] -- zero-A branch ignores resource."""
+        """A[resource="r1"]* B matches [B] via the zero-A branch, which checks no resource."""
         result = run(
             'A[resource="r1"]* B',
             mk_event("B"),
@@ -576,7 +575,7 @@ class TestStarWithAttribute:
         assert result == [0, 1]
 
     def test_star_with_attr_plus_branch_attr_mismatch_falls_to_zero_branch(self):
-        """[A(r2), B]: A+ branch fails (r2 != r1); zero-A branch matches B at index 1."""
+        """On [A(r2), B] the A+ branch fails, and the zero-A branch matches B at index 1."""
         result = run(
             'A[resource="r1"]* B',
             mk_event("A", resource="r2"),
@@ -585,7 +584,7 @@ class TestStarWithAttribute:
         assert result == [1]
 
     def test_star_with_attr_multiple_a(self):
-        """[A(r1), A(r1), B]: A+ branch matches all three."""
+        """On [A(r1), A(r1), B] the A+ branch matches all three events."""
         result = run(
             'A[resource="r1"]* B',
             mk_event("A", resource="r1"),
@@ -596,13 +595,13 @@ class TestStarWithAttribute:
 
 
 # =====================================================================
-# 10. returnAll -- multiple non-overlapping matches
+# 10. returnAll: multiple non-overlapping matches
 # =====================================================================
 
 class TestReturnAll:
 
     def test_two_non_overlapping_matches(self):
-        """A B on [A, B, A, B] -> [[0,1], [2,3]]."""
+        """A B on [A, B, A, B] yields the matches [0, 1] and [2, 3]."""
         results = run(
             "A B",
             mk_event("A"), mk_event("B"), mk_event("A"), mk_event("B"),
@@ -612,7 +611,7 @@ class TestReturnAll:
         assert [2, 3] in results
 
     def test_no_overlap_enforced(self):
-        """Second match must start strictly after the end of the first."""
+        """A further match must start strictly after the end of the previous one."""
         results = run(
             "A B",
             mk_event("A"), mk_event("B"), mk_event("B"),
@@ -621,7 +620,7 @@ class TestReturnAll:
         assert len(results) == 1
 
     def test_return_all_or_pattern(self):
-        """(A||B) C on [A, C, B, C] -> two matches."""
+        """(A||B) C on [A, C, B, C] yields two matches."""
         results = run(
             "(A||B) C",
             mk_event("A"), mk_event("C"), mk_event("B"), mk_event("C"),
@@ -631,7 +630,7 @@ class TestReturnAll:
         assert any(r[0] == 2 for r in results)
 
     def test_return_all_star_match(self):
-        """A* B on [A, B, B]: [0,1], then the non-overlapping [2]."""
+        """A* B on [A, B, B] yields [0, 1] and then the non-overlapping match [2]."""
         results = run(
             "A* B",
             mk_event("A"), mk_event("B"), mk_event("B"),
@@ -641,51 +640,53 @@ class TestReturnAll:
 
 
 # =====================================================================
-# 11. Combined -- STAR + negation; OR+STAR unsupported
+# 11. Combinations: STAR with negation; OR within STAR (unsupported)
 # =====================================================================
 
 class TestCombined:
 
     def test_star_with_or_unsupported(self):
-        """(A||B)* C -- OR nested inside STAR is not supported by the
-        OpenCEP tree planner and must raise an Exception."""
+        """An OR nested inside STAR, as in (A||B)* C, raises an exception.
+
+        The OpenCEP tree planner does not support this construct.
+        """
         with pytest.raises(Exception):
             run("(A||B)* C", mk_event("C"))
 
     def test_negation_after_star_matches(self):
-        """A* !X B on [A, B]: X absent -> match."""
+        """A* !X B matches [A, B], since X is absent."""
         result = run("A* !X B", mk_event("A"), mk_event("B"))
         assert result != []
 
     def test_negation_after_star_blocked(self):
-        """A* !X B on [A, X, B]: validates STAR + negation does not crash."""
+        """A* !X B on [A, X, B] returns a list, i.e. combining STAR and negation does not fail."""
         result = run("A* !X B", mk_event("A"), mk_event("X"), mk_event("B"))
         assert isinstance(result, list)
 
 
 # =====================================================================
-# 12. Negation together with Kleene+ (checked by the adapter)
+# 12. Negation combined with Kleene+ (enforced by the adapter)
 # =====================================================================
 
 class TestNegationWithKleene:
 
     @pytest.mark.parametrize("names,expected", [
         (["B"], [0]),
-        (["B", "B"], [0]),            # first match: earliest start, then end
-        (["A", "B"], []),            # A before B -> forbidden
+        (["B", "B"], [0]),            # The first match is chosen by earliest start, then end.
+        (["A", "B"], []),            # A precedes B, which is forbidden.
         (["A", "B", "B"], []),
-        (["B", "A"], [0]),           # A only after B -> allowed
+        (["B", "A"], [0]),           # A occurs only after B, which is allowed.
         (["C", "B"], [1]),
     ])
     def test_leading_negation_before_plus(self, names, expected):
-        """!A B+ : no A anywhere before the B's."""
+        """In !A B+, no A may occur anywhere before the B events."""
         assert run("!A B+", *[mk_event(n) for n in names]) == expected
 
     @pytest.mark.parametrize("names,expected", [
         (["T", "L", "D"], [0, 1, 2]),
-        (["T", "R", "L", "D"], []),          # R between T and L
-        (["T", "L", "R", "D"], [0, 1, 3]),   # R after L: not between T and L
-        (["R", "T", "L", "D"], [1, 2, 3]),   # R before T: outside the gap
+        (["T", "R", "L", "D"], []),          # R occurs between T and L.
+        (["T", "L", "R", "D"], [0, 1, 3]),   # R occurs after L, outside the negated gap.
+        (["R", "T", "L", "D"], [1, 2, 3]),   # R occurs before T, outside the negated gap.
     ])
     def test_inner_negation_before_plus(self, names, expected):
         assert run("T !R L+ D", *[mk_event(n) for n in names]) == expected
@@ -695,35 +696,35 @@ class TestNegationWithKleene:
         assert run("T L+ !R", mk_event("T"), mk_event("L")) == [0, 1]
 
     def test_negated_or_union_before_plus(self):
-        """!(X||Y) forbids both X and Y."""
+        """The negation !(X||Y) forbids both X and Y."""
         assert run("T !(X||Y) L+", mk_event("T"), mk_event("Y"), mk_event("L")) == []
         assert run("T !(X||Y) L+", mk_event("T"), mk_event("Z"), mk_event("L")) == [0, 2]
 
     def test_negation_with_plus_and_variables(self):
-        """Paper Query 6, first alternative."""
+        """Query 6 of the paper, first alternative."""
         pattern = 'Triage[nurse=$1] (!Readmission Lab_Order[nurse=$1]+ Discharge || Discharge)'
         ok = run(pattern, mk_event("Triage", nurse="n1"),
                  mk_event("Lab_Order", nurse="n1"), mk_event("Discharge"))
         assert ok == [0, 1, 2]
         readmitted = run(pattern, mk_event("Triage", nurse="n1"), mk_event("Readmission"),
                          mk_event("Lab_Order", nurse="n1"), mk_event("Discharge"))
-        assert readmitted == [0, 3]   # falls back to the "|| Discharge" alternative
+        assert readmitted == [0, 3]   # The "|| Discharge" alternative matches instead.
 
     def test_star_negation_blocked_in_both_variants(self):
-        """A* !X B on [A, X, B]: X lies before B in both star variants."""
+        """A* !X B does not match [A, X, B], since X precedes B in both STAR variants."""
         assert run("A* !X B", mk_event("A"), mk_event("X"), mk_event("B")) == []
 
 
 # =====================================================================
-# 13. Forbidden-set metadata is implied by every CEP match
+# 13. Consistency of forbidden sets with CEP matches
 # =====================================================================
 
 class TestForbiddenSetsHoldOnMatches:
-    """
-    For sequence patterns without repetition or alternation, the i-th matched
-    position belongs to the i-th positive activity.  Every pair's
-    forbidden_between set must then hold on the match: no forbidden label
-    strictly between the selected source and target events.
+    """The forbidden sets of the extracted pairs hold on every CEP match.
+
+    For sequence patterns without repetition or alternation, the i-th matched position belongs
+    to the i-th positive activity. The forbidden_between set of every pair must then hold on the
+    match: no forbidden label occurs strictly between the selected source and target events.
     """
 
     @pytest.mark.parametrize("pattern", [
@@ -734,6 +735,7 @@ class TestForbiddenSetsHoldOnMatches:
         "!X A C D !Y",
     ])
     def test_every_match_satisfies_pair_forbidden_sets(self, pattern):
+        """Every match on random traces satisfies the forbidden sets of all pairs."""
         import random
         from siesta.modules.query.parse_seql import extract_responded_pairs
         pairs = extract_responded_pairs(pattern)
@@ -756,7 +758,7 @@ class TestForbiddenSetsHoldOnMatches:
 
 
 class TestGroupNegation:
-    """!(X||Y) forbids every activity of the group (union), without Kleene too."""
+    """A negated group !(X||Y) forbids every activity of the group, also without Kleene."""
 
     def test_negated_or_blocks_either_label(self):
         assert run("A !(X||Y) C", mk_event("A"), mk_event("Y"), mk_event("C")) == []
@@ -768,3 +770,25 @@ class TestGroupNegation:
     def test_negated_or_only_in_its_gap(self):
         result = run("A !(X||Y) C D", mk_event("A"), mk_event("C"), mk_event("Y"), mk_event("D"))
         assert result == [0, 1, 3]
+
+
+class TestConstraints:
+    """Time and gap constraints passed to find_occurrences_dsl."""
+
+    def test_time_constraint_reads_the_timestamp_key(self):
+        """Events built from the index carry Unix seconds under "timestamp"."""
+        from siesta.modules.query.CEP_adapter import TimeConstraint
+        events = [mk_event("A", timestamp=0), mk_event("B", timestamp=50), mk_event("B", timestamp=500)]
+        seq = [e["name"] for e in events]
+        within = [TimeConstraint(start_index=0, end_index=1, max_delta=100)]
+        beyond = [TimeConstraint(start_index=0, end_index=1, min_delta=100)]
+        assert find_occurrences_dsl(seq, "A B", constraints=within, events=events) == [0, 1]
+        assert find_occurrences_dsl(seq, "A B", constraints=beyond, events=events) == [0, 2]
+
+    def test_unsupported_gap_constraint_is_rejected(self):
+        """A gap constraint that cannot become an OpenCEP condition raises a clear error."""
+        from types import SimpleNamespace
+        gap = SimpleNamespace(start_index=0, end_index=1, min_gap=0, max_gap=None,
+                              start_anchor="last", end_anchor="first")
+        with pytest.raises(NotImplementedError):
+            find_occurrences_dsl(["A", "B"], "A B", constraints=[gap], events=[mk_event("A"), mk_event("B")])
