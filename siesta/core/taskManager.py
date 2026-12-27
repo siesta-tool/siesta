@@ -230,7 +230,10 @@ class TaskManager:
             return {"path": os.path.abspath(result.path), "media_type": result.media_type,
                     "filename": result.filename, "status_code": result.status_code}
         if not isinstance(result, Response):
-            result = JSONResponse(jsonable_encoder(result))
+            # A returned error body ({"code": 4xx/5xx, ...}) is served with that status when retrieved.
+            code = result.get("code") if isinstance(result, dict) else None
+            status = code if isinstance(code, int) and 400 <= code < 600 else 200
+            result = JSONResponse(jsonable_encoder(result), status_code=status)
 
         path = self.dir / f"{pid}.result"
         with open(path, "wb") as f:

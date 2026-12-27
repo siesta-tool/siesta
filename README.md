@@ -496,7 +496,7 @@ The tests write only to the `siesta-test` bucket and clear their own logs at the
 ```text
 main.py               entry point: API server or command line
 siesta/
-  api/                turns module routes into FastAPI endpoints
+  api/                turns module routes into FastAPI endpoints; the API contract (contract.py, openapi.py)
   core/               configuration, system/file/task managers, Spark session, module discovery, interfaces
   model/              event, table and constraint schemas
   modules/            index, query, mine, analyser, manager, tasks, system
@@ -507,6 +507,7 @@ siesta/
 config/               sample configurations
 datasets/             small sample logs
 tests/                test suite
+openapi.json          the published API contract (generated)
 ui/                   Streamlit web UI
 ```
 
@@ -518,6 +519,7 @@ module at startup, with no registration:
 ```python
 from pydantic import BaseModel
 
+from siesta.api.contract import Body
 from siesta.core.interfaces import SiestaModule
 
 
@@ -526,13 +528,17 @@ class CountConfig(BaseModel):
     storage_namespace: str = "siesta"
 
 
+class CountResponse(Body):      # put it in siesta/api/contract.py: it is part of the API contract
+    events: int
+
+
 class Counting(SiestaModule):
     name = "counter"            # command-line name, and its key in module_defaults
     version = "1.0.0"
     route_prefix = "counting"   # URLs are /counting/<endpoint>
 
     def register_routes(self):
-        return {"events": ("POST", self.count_events)}   # POST /counting/events
+        return {"events": ("POST", self.count_events, {"response": CountResponse})}   # POST /counting/events
 
     def count_events(self, request: CountConfig):
         config = self.merge_config(CountConfig, request)    # defaults < module_defaults < request
@@ -550,6 +556,52 @@ needs no pid, add `{"task": False}` as a third element to the route. Use `log_lo
 
 `self.storage`, `self.files` (local files, see [Output files](#output-files)) and `self.system_config`
 always give the current ones. List extra dependencies in a `requirements.txt` in the module's folder.
+
+New endpoints change the API contract: see [The API contract](#the-api-contract).
+
+### The API contract
+
+Clients such as siesta-ui are built against
+[openapi.json](openapi.json), generated from the routes and the response models in
+[siesta/api/contract.py](siesta/api/contract.py). It has its own semantic version, `API_VERSION`,
+independent of the image version. Every response carries it in the `X-Siesta-API-Version`
+header, and `/health` returns it as `api_version`. A client should refuse a server whose major
+version differs from its own.
+
+**For clients:**
+
+- Operation ids are `<group>_<endpoint>`, e.g. `mining_run`, so generated clients get stable names.
+- Endpoints that run as tasks send the task pid in `X-Siesta-PID` as soon as the request is
+  accepted. By default the response stays open until the task has finished, so its status (200)
+  and content type are sent before the outcome is known: a failure is reported only in the body,
+  as `{"code": <400 or higher>, "message": ...}`, and keeps the content type of a file endpoint
+  (CSV, PNG, HTML, model).
+- Clients should therefore send `Prefer: respond-async`. A task endpoint then answers
+  `202 Accepted` at once, with the pid and a `Location` header pointing at
+  `/tasks/retrieve?pid=<pid>`. Request that URL with `&wait=true` to wait for the result, which
+  comes with its actual status code and content type (202 while the task is still running).
+- Other endpoints use HTTP status codes, with the same error body. An invalid request is
+  rejected with 422 and FastAPI's `{"detail": [...]}` body before any task starts.
+- Ignore response fields you do not know: adding a field is not a breaking change.
+- A browser client on another origin must be listed in `cors_origins` (`SIESTA_CORS_ORIGINS`,
+  comma-separated). The `X-Siesta-PID`, `X-Siesta-API-Version` and `Location` headers are then
+  readable from the client.
+
+**When you change the API:**
+
+1. Declare the response of a new endpoint (`response`, or `media_types` for files) in its route
+   options, with its model in `contract.py`.
+2. Raise `API_VERSION`: major for a breaking change (an endpoint, parameter or field removed or
+   renamed, a type changed, a new required request field), minor for an addition, patch for
+   documentation only.
+3. Regenerate the document: `python -m siesta.api.openapi`, and commit `openapi.json`.
+4. Call the new endpoint in the conformance scenario of
+   [tests/test_api_contract.py](tests/test_api_contract.py), which checks every real response
+   against the contract and fails for any endpoint it does not call.
+
+The [API contract workflow](.github/workflows/api-contract.yml) fails a pull request if
+`openapi.json` is stale, if the contract changed without a new version, or if a breaking change
+(detected with oasdiff) comes without a new major version.
 
 ### Add a storage backend
 

@@ -1,0 +1,69 @@
+# Guard the REST API contract (openapi.json, see siesta/api/contract.py) on every pull request
+# and every push to main:
+#
+#   1. openapi.json must match the code: regenerate it with `python -m siesta.api.openapi`.
+#   2. If the contract differs from the base, API_VERSION must be raised.
+#   3. If the change is breaking (oasdiff), the major version must be raised.
+#
+# The conformance tests in tests/test_api_contract.py, which check real responses against the
+# contract, need MinIO and are skipped here; run them locally with the other integration tests.
+
+name: API contract
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # tufin/oasdiff publishes no version tags; pinned by digest.
+  OASDIFF_IMAGE: tufin/oasdiff@sha256:f5d661aac99e4c5ae23e94e0cbe33c2239a142e84de80fde7c17e8a54d0a4916
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python siesta/install_dependencies.py
+          python -m pip install -r tests/requirements.txt
+
+      - name: openapi.json is up to date
+        run: python -m siesta.api.openapi --check
+
+      - name: Contract tests
+        run: python -m pytest tests/test_api_contract.py -q
+
+      - name: Version and breaking changes since the base
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: |
+          if ! git show "$BASE:openapi.json" > "$RUNNER_TEMP/base.json" 2>/dev/null; then
+            echo "No openapi.json at $BASE; nothing to compare."
+            exit 0
+          fi
+          python -m siesta.api.openapi --since "$RUNNER_TEMP/base.json"
+
+          old=$(jq -r .info.version "$RUNNER_TEMP/base.json")
+          new=$(jq -r .info.version openapi.json)
+          if ! docker run --rm -v "$RUNNER_TEMP:/base:ro" -v "$PWD:/head:ro" "$OASDIFF_IMAGE" \
+                 breaking /base/base.json /head/openapi.json --fail-on ERR; then
+            if [ "${new%%.*}" -le "${old%%.*}" ]; then
+              echo "::error::Breaking API changes require a new major version (API_VERSION $old -> $new)."
+              exit 1
+            fi
+            echo "::warning::API $new contains breaking changes; clients must be updated."
+          fi

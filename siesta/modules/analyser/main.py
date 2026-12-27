@@ -11,6 +11,7 @@ from typing import Annotated, Any, Dict
 from fastapi import Body
 from pydantic import BaseModel, ValidationError
 
+from siesta.api.contract import AttributeDeviationsResponse, LoopDetectionResponse, RowsResponse
 from siesta.core.interfaces import SiestaModule, bad_request
 from siesta.modules.analyser.config import (
     AttributeDeviationsConfig, BottlenecksConfig, ComparisonConfig, DirectlyFollowsConfig, DurationsConfig,
@@ -48,20 +49,25 @@ class Analyser(SiestaModule):
         logger.info("Analyser startup complete.")
 
     def register_routes(self) -> SiestaModule.ApiRoutes | None:
-        files = {"media_type": media_type}  # Options for methods that may return a file instead of JSON.
+        rows = {"response": RowsResponse}
+        # Methods that return a CSV file instead of JSON rows with return_csv.
+        table = {**rows, "media_type": media_type, "media_types": ("text/csv",)}
+        # Methods that return only a file, selected by output_format.
+        model = {"media_type": media_type, "media_types": ("application/octet-stream", "image/png", "text/html")}
         return {
-            "directly_follows":      ("POST", self.api_directly_follows, files),
-            "loop_detection":        ("POST", self.api_loop_detection),
-            "durations":             ("POST", self.api_durations, files),
-            "attribute_deviations":  ("POST", self.api_attribute_deviations, files),
-            "ngrams":                ("POST", self.api_ngrams),
-            "rare_rules":            ("POST", self.api_rare_rules),
-            "targeted_rules":        ("POST", self.api_targeted_rules),
-            "dfg_model":             ("POST", self.api_dfg_model, files),
-            "bpmn":                  ("POST", self.api_bpmn, files),
-            "petri_net":             ("POST", self.api_petri_net, files),
-            "bottlenecks":           ("POST", self.api_bottlenecks, files),
-            "temporal_deviations":   ("POST", self.api_temporal_deviations, files),
+            "directly_follows":      ("POST", self.api_directly_follows, table),
+            "loop_detection":        ("POST", self.api_loop_detection, {"response": LoopDetectionResponse}),
+            "durations":             ("POST", self.api_durations, table),
+            "attribute_deviations":  ("POST", self.api_attribute_deviations, {
+                "response": AttributeDeviationsResponse, "media_type": media_type, "media_types": ("text/csv", "text/html")}),
+            "ngrams":                ("POST", self.api_ngrams, rows),
+            "rare_rules":            ("POST", self.api_rare_rules, rows),
+            "targeted_rules":        ("POST", self.api_targeted_rules, rows),
+            "dfg_model":             ("POST", self.api_dfg_model, model),
+            "bpmn":                  ("POST", self.api_bpmn, model),
+            "petri_net":             ("POST", self.api_petri_net, model),
+            "bottlenecks":           ("POST", self.api_bottlenecks, table),
+            "temporal_deviations":   ("POST", self.api_temporal_deviations, table),
         }
 
     def _api(self, method: str, analyser_config: BaseModel) -> Any:

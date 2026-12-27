@@ -530,11 +530,18 @@ _POS_KEY = "__siesta_position"
 
 
 def _build_engine_events(events):
-    """Return copies of the events with a datetime ``ts`` and their input position."""
+    """Return copies of the events with a datetime ``ts`` and their input position.
+
+    OpenCEP orders a sequence by timestamp and treats equal timestamps as
+    unordered, so with coarse timestamps (e.g., dates only) it would accept
+    ``A B`` on ``[B, A]``.  SeQL orders events by position, so ties are broken
+    by adding the position in microseconds; distinct timestamps keep their
+    order, since positions follow timestamps.
+    """
     engine_events = []
     for i, event in enumerate(events):
         current = dict(event)
-        current["ts"] = _coerce_engine_timestamp(current.get("ts"), i)
+        current["ts"] = _coerce_engine_timestamp(current.get("ts"), i) + timedelta(microseconds=i)
         current[_POS_KEY] = i
         engine_events.append(current)
     return engine_events

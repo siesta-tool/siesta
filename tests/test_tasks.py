@@ -223,7 +223,7 @@ class TestRequest:
     @pytest.mark.parametrize("endpoint, status, body", [
         ("fail", 500, {"code": 500, "message": "went wrong"}),
         ("http_error", 418, {"code": 418, "message": "teapot"}),
-        ("reject", 200, {"code": 400, "message": "not like this"}),
+        ("reject", 400, {"code": 400, "message": "not like this"}),
     ])
     def test_errors(self, serve, endpoint, status, body):
         """Errors are returned with the same status when retrieved, and the task is marked as failed."""
@@ -235,6 +235,33 @@ class TestRequest:
         assert (retrieved.status_code, retrieved.json()) == (status, body)
         task = requests.get(f"{url}/tasks/inspect", params={"pid": pid}).json()
         assert (task["state"], task["error"]) == ("failed", body["message"])
+
+    def test_respond_async(self, serve):
+        """With Prefer: respond-async, a task endpoint answers 202 at once, and the result is retrieved."""
+        url, demo = serve()
+        response = requests.post(f"{url}/demo/wait", json={"name": "a"}, headers={"Prefer": "respond-async"}, timeout=5)
+        pid = response.headers[PID_HEADER]
+        assert response.status_code == 202
+        assert response.json() == {"code": 202, "message": f"Task {pid} accepted.", "pid": pid}
+        assert response.headers["Location"] == f"/tasks/retrieve?pid={pid}"
+        assert response.headers["Preference-Applied"] == "respond-async"
+        assert requests.get(f"{url}{response.headers['Location']}").status_code == 202  # Still running.
+        demo.gates["a"].set()
+        assert _retrieve(url, pid, wait=True).json() == {"code": 200, "name": "a"}
+
+    @pytest.mark.parametrize("endpoint, status, media", [
+        ("file", 200, "image/png"),
+        ("fail", 500, "application/json"),
+        ("reject", 400, "application/json"),
+        ("http_error", 418, "application/json"),
+    ])
+    def test_respond_async_reports_the_actual_outcome(self, serve, endpoint, status, media):
+        """The retrieved result of an asynchronous request has the status and media type of its outcome."""
+        url, _ = serve()
+        response = requests.get(f"{url}/demo/{endpoint}", headers={"Prefer": "wait=5, respond-async"})
+        assert response.status_code == 202
+        retrieved = _retrieve(url, response.headers[PID_HEADER], wait=True)
+        assert (retrieved.status_code, retrieved.headers["content-type"].split(";")[0]) == (status, media)
 
     def test_file_and_streamed_results(self, serve):
         """File and streaming responses are stored and returned unchanged when retrieved."""

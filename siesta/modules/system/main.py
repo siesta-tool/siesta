@@ -14,6 +14,9 @@ from typing import Annotated, Any, Dict, Literal
 from fastapi import Body, Header, Query
 from fastapi.responses import JSONResponse
 
+from siesta.api.contract import (
+    ConfigChangeResponse, RestartResponse, SystemConfigResponse, SystemSchemaResponse, SystemStatusResponse,
+)
 from siesta.core.interfaces import SiestaModule
 from siesta.core.systemManager import DEFAULT_DRAIN_TIMEOUT, ConfigError, get_system_manager
 
@@ -24,6 +27,15 @@ TOKEN_HEADER = "X-Siesta-Admin-Token"
 _FORCE = Query(False, description="Cancel running tasks and stop streaming queries instead of waiting for them")
 _TIMEOUT = Query(DEFAULT_DRAIN_TIMEOUT, ge=0, description="Maximum number of seconds to wait for running tasks to finish")
 _TOKEN = Header(None, alias=TOKEN_HEADER, description="Administration token; required if `admin_token` is configured")
+
+# Failures of the requests that change the configuration.
+_CHANGE_ERRORS = {
+    401: "The administration token is missing or invalid",
+    403: "A locked setting was changed",
+    409: "Streams are active, or tasks were still running after `timeout`",
+    422: "A value is invalid; `details` lists the invalid settings",
+    500: "The components could not be recreated; the previous settings are back in use",
+}
 
 
 class System(SiestaModule):
@@ -37,13 +49,14 @@ class System(SiestaModule):
 
     def register_routes(self) -> SiestaModule.ApiRoutes | None:
         plain = {"task": False}
+        change = {**plain, "errors": _CHANGE_ERRORS}
         return {
-            "config": ("GET", self.api_config, plain),
-            "schema": ("GET", self.api_schema, plain),
-            "status": ("GET", self.api_status, plain),
-            "update": ("PUT", self.api_update, plain),
-            "reset": ("DELETE", self.api_reset, plain),
-            "restart": ("POST", self.api_restart, plain),
+            "config": ("GET", self.api_config, {**plain, "response": SystemConfigResponse}),
+            "schema": ("GET", self.api_schema, {**plain, "response": SystemSchemaResponse}),
+            "status": ("GET", self.api_status, {**plain, "response": SystemStatusResponse}),
+            "update": ("PUT", self.api_update, {**change, "response": ConfigChangeResponse}),
+            "reset": ("DELETE", self.api_reset, {**change, "response": ConfigChangeResponse}),
+            "restart": ("POST", self.api_restart, {**change, "response": RestartResponse}),
         }
 
     # ------------------------------------------------------------------

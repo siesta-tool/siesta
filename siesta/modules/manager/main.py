@@ -10,6 +10,10 @@ from typing import Annotated, Any, Dict
 from fastapi import Body, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from siesta.api.contract import (
+    AdHocQueryResponse, DeleteLogResponse, DeleteNamespaceResponse, LogMetadataResponse, NamespacesResponse,
+    TablesResponse,
+)
 from siesta.core.interfaces import SiestaModule
 from siesta.core.sparkManager import get_spark_session
 from siesta.core.taskManager import log_lock, waiting_for
@@ -52,12 +56,12 @@ class Manager(SiestaModule):
 
     def register_routes(self) -> SiestaModule.ApiRoutes | None:
         return {
-            "namespaces": ("GET", self.api_namespaces, {"task": False}),
-            "delete_namespace": ("DELETE", self.api_delete_namespace),
-            "log_metadata": ("GET", self.api_log_metadata),
-            "delete_log": ("DELETE", self.api_delete_log),
-            "tables": ("GET", self.api_tables, {"task": False}),
-            "query": ("POST", self.api_query),
+            "namespaces": ("GET", self.api_namespaces, {"task": False, "response": NamespacesResponse}),
+            "delete_namespace": ("DELETE", self.api_delete_namespace, {"response": DeleteNamespaceResponse}),
+            "log_metadata": ("GET", self.api_log_metadata, {"response": LogMetadataResponse}),
+            "delete_log": ("DELETE", self.api_delete_log, {"response": DeleteLogResponse}),
+            "tables": ("GET", self.api_tables, {"task": False, "response": TablesResponse}),
+            "query": ("POST", self.api_query, {"response": AdHocQueryResponse}),
         }
 
     # ------------------------------------------------------------------

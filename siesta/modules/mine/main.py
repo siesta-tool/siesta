@@ -12,6 +12,7 @@ from fastapi import Body
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
+from siesta.api.contract import MiningResponse
 from siesta.core.interfaces import SiestaModule, bad_request
 from siesta.core.taskManager import log_lock
 from siesta.modules.mine.config import DEFAULT_MINING_CONFIG, MiningConfig  # noqa: F401 (re-exported)
@@ -28,7 +29,7 @@ class Mining(SiestaModule):
     route_prefix = "mining"
 
     def register_routes(self) -> SiestaModule.ApiRoutes | None:
-        return {"run": ("POST", self.api_run)}
+        return {"run": ("POST", self.api_run, {"response": MiningResponse})}
 
     def startup(self):
         logger.info("Startup complete.")

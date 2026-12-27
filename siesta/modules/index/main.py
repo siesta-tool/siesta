@@ -12,6 +12,7 @@ from typing import Annotated, Any, Dict
 from fastapi import Body, File, Form, Query, UploadFile
 from pydantic import BaseModel, ValidationError
 
+from siesta.api.contract import BatchesResponse, IndexRunResponse, Message, UploadResponse
 from siesta.core.interfaces import SiestaModule, bad_request
 from siesta.core.sparkManager import get_spark_session
 from siesta.core.taskManager import log_lock
@@ -33,10 +34,10 @@ class Indexing(SiestaModule):
 
     def register_routes(self) -> SiestaModule.ApiRoutes | None:
         return {
-            "upload": ("POST", self.api_upload),
-            "run": ("POST", self.api_run),
-            "batches": ("GET", self.api_batches, {"task": False}),
-            "delete_batch": ("DELETE", self.api_delete_batch),
+            "upload": ("POST", self.api_upload, {"response": UploadResponse}),
+            "run": ("POST", self.api_run, {"response": IndexRunResponse}),
+            "batches": ("GET", self.api_batches, {"task": False, "response": BatchesResponse}),
+            "delete_batch": ("DELETE", self.api_delete_batch, {"response": Message}),
         }
 
     def startup(self):

@@ -24,9 +24,9 @@ def process_stats_query(config: Dict[str, Any], metadata: MetaData) -> Dict[str,
 
     Returns:
         A dictionary with the status ``code``, the execution ``time`` in
-        seconds and one entry per pair, keyed by ``"source,target"``, whose
-        value maps each remaining Count table column to its value. Pairs that
-        do not appear in the Count table are omitted.
+        seconds and the ``pairs``: one entry per pair, with its ``source``,
+        ``target`` and the remaining Count table columns, ordered by source and
+        target. Pairs that do not appear in the Count table are omitted.
     """
     spark = get_spark_session()
     count_table = get_storage_manager().read_count_table(metadata)
@@ -37,12 +37,9 @@ def process_stats_query(config: Dict[str, Any], metadata: MetaData) -> Dict[str,
     
     # An explicit schema is given, because Spark cannot infer one from an empty list.
     pairs_df = spark.createDataFrame(list(pair_branches), "source string, target string")
-    rows = count_table.join(pairs_df, on=["source", "target"], how="inner").collect()
+    rows = count_table.join(pairs_df, on=["source", "target"], how="inner").orderBy("source", "target").collect()
 
     end_time = time.time()
     logger.info(f"Stats Query completed in {end_time - start_time:.2f} seconds")
 
-    return {"code" : 200 , "time": end_time - start_time} | {
-        f"{row['source']},{row['target']}": {k: v for k, v in row.asDict().items() if k not in ("source", "target")}
-        for row in rows
-    }
+    return {"code": 200, "time": end_time - start_time, "pairs": [row.asDict() for row in rows]}

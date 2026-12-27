@@ -119,6 +119,17 @@ class SystemConfig(BaseModel):
                                                   "defaults to <output_dir>/system/overrides.json",
                                             "process", env="SIESTA_OVERRIDES")
     locked_keys: list[str] = setting([], "Settings that cannot be modified at runtime", "process")
+    cors_origins: list[str] = setting(
+        [], "Browser origins allowed to call the API from another origin, e.g. the address of siesta-ui; "
+            "[\"*\"] allows any. Comma-separated in the environment variable", "process", env="SIESTA_CORS_ORIGINS")
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _split_origins(cls, origins: Any) -> Any:
+        """Accept a comma-separated string, as given by the environment variable."""
+        if isinstance(origins, str):
+            return [origin.strip() for origin in origins.split(",") if origin.strip()]
+        return origins
 
     @field_validator("spark_master")
     @classmethod

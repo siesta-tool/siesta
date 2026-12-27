@@ -10,6 +10,7 @@ from typing import Any, Annotated, Callable, Dict
 from fastapi import Body
 from pydantic import BaseModel, ValidationError
 
+from siesta.api.contract import DetectionResponse, ExplorationResponse, StatisticsResponse
 from siesta.core.interfaces import SiestaModule, bad_request
 from siesta.core.logger import timed
 from siesta.modules.query.config import DEFAULT_QUERY_CONFIG, QueryConfig, QueryMethodInput  # noqa: F401 (re-exported)
@@ -39,9 +40,9 @@ class Querying(SiestaModule):
 
     def register_routes(self) -> SiestaModule.ApiRoutes:
         return {
-            "statistics":  ("POST", self.api_statistics),
-            "detection":   ("POST", self.api_detection),
-            "exploration": ("POST", self.api_exploration),
+            "statistics":  ("POST", self.api_statistics, {"response": StatisticsResponse}),
+            "detection":   ("POST", self.api_detection, {"response": DetectionResponse}),
+            "exploration": ("POST", self.api_exploration, {"response": ExplorationResponse}),
         }
 
     def _query(self, method: str, query_config: BaseModel | Dict[str, Any]) -> Any:
@@ -101,16 +102,16 @@ class Querying(SiestaModule):
             },
         }
     )]) -> Any | None:
-        """Compute occurrence counts and support statistics for an activity pattern.
+        """Return the stored statistics of the activity pairs of a pattern.
 
-        Splits the pattern into directly-following pairs and retrieves their
-        occurrence counts and support fractions from the pre-built count table.
+        Splits the pattern into its consecutive activity pairs and returns, in `pairs`, the
+        completions and durations of each pair from the pre-built count table. Pairs that do not
+        occur in the log are omitted.
 
         **Request body (`QueryConfig`):**
         - `log_name` *(str, default: `"example_log"`)* - name of the indexed log.
         - `storage_namespace` *(str, default: `"siesta"`)* - storage namespace.
         - `query.pattern` *(str)* - pattern string, e.g. `"A B"` or `"A B C"`.
-        - `support_threshold` *(float [0,1], default: `0.0`)* - minimum support fraction to include a pair in results.
         """
         return self._api("statistics", query_config)
 

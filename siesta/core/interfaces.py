@@ -46,6 +46,16 @@ class SiestaModule(ABC):
         media_type  A function that receives the endpoint arguments and returns the media type of
                     the response, for endpoints that do not always return JSON. The media type is
                     sent before the endpoint completes.
+        response    The model of the JSON body of a successful response, from
+                    ``siesta.api.contract``. It is part of the published API contract.
+        media_types The media types a successful response may have instead of JSON, e.g.
+                    ``("text/csv",)``.
+        errors      For endpoints not executed as tasks: the HTTP statuses of failures, with their
+                    meaning, e.g. ``{404: "There is no such task"}``.
+
+    The operation id of an endpoint in the OpenAPI document is ``<route_prefix>_<endpoint>``.
+    Any change to the routes or their responses changes the API contract (see
+    ``siesta.api.contract``).
     """
 
     name: ClassVar[str] = "Unnamed Module"     # Identifier used on the command line and in module_defaults.

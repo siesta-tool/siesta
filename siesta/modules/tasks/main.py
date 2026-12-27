@@ -5,17 +5,16 @@ line.
 import argparse
 import json
 import logging
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import Query
 from fastapi.responses import FileResponse, JSONResponse
 
+from siesta.api.contract import TaskCancelResponse, TaskListResponse, TaskResponse, TaskState
 from siesta.core.interfaces import SiestaModule
 from siesta.core.taskManager import ACTIVE_STATES, get_task_manager
 
 logger = logging.getLogger(__name__)
-
-TaskState = Literal["queued", "running", "completed", "failed", "cancelled", "interrupted"]
 
 
 class Tasks(SiestaModule):
@@ -32,10 +31,17 @@ class Tasks(SiestaModule):
 
     def register_routes(self) -> SiestaModule.ApiRoutes | None:
         return {
-            "list": ("GET", self.api_list, {"task": False}),
-            "inspect": ("GET", self.api_inspect, {"task": False}),
-            "retrieve": ("GET", self.api_retrieve, {"task": False}),
-            "cancel": ("POST", self.api_cancel, {"task": False}),
+            "list": ("GET", self.api_list, {"task": False, "response": TaskListResponse}),
+            "inspect": ("GET", self.api_inspect, {"task": False, "response": TaskResponse,
+                                                  "errors": {404: "There is no such task"}}),
+            "retrieve": ("GET", self.api_retrieve, {"task": False, "errors": {
+                202: "The task is queued or running", 404: "There is no such task",
+                409: "The task was cancelled or interrupted and has no result",
+                410: "The result of the task was deleted",
+            }}),
+            "cancel": ("POST", self.api_cancel, {"task": False, "response": TaskCancelResponse, "errors": {
+                404: "There is no such task", 409: "The task has finished, or runs in another Siesta process",
+            }}),
         }
 
     # ------------------------------------------------------------------

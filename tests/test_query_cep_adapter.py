@@ -57,6 +57,13 @@ class TestSimpleSequence:
         result = run("A B C", mk_event("A"), mk_event("B"), mk_event("C"))
         assert result == [0, 1, 2]
 
+    def test_equal_timestamps_keep_position_order(self):
+        """Logs with dates only give many events the same timestamp; the
+        order of a sequence must still follow positions."""
+        same_day = 1115766000.0
+        assert run("A B", mk_event("B", ts=same_day), mk_event("A", ts=same_day)) == []
+        assert run("A B", mk_event("A", ts=same_day), mk_event("B", ts=same_day)) == [0, 1]
+
     def test_three_event_partial_no_match(self):
         result = run("A B C", mk_event("A"), mk_event("C"))
         assert result == []

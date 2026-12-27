@@ -83,7 +83,8 @@ def _wait_for_completions(log_name, expected, timeout=60):
     deadline = time.time() + timeout
     while True:
         response = process_stats_query({"query": {"pattern": "A C"}}, metadata)
-        completions = response.get("A,C", {}).get("total_completions")
+        completions = next((p["total_completions"] for p in response["pairs"]
+                            if (p["source"], p["target"]) == ("A", "C")), None)
         if completions == expected or time.time() > deadline:
             return completions
         time.sleep(3)
