@@ -81,6 +81,14 @@ class SiestaModule(ABC):
         """Lifecycle hook invoked once when the framework starts."""
         pass
 
+    def serve(self) -> None:
+        """Lifecycle hook invoked once before the REST API starts serving requests.
+
+        Unlike ``startup``, it is not invoked for command-line runs. Intended for background
+        services of the API process, such as schedulers.
+        """
+        pass
+
     def cli_run(self, args: Any, **kwargs: Any) -> Any:
         """Run the module from the command line.
 

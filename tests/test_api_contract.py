@@ -172,6 +172,55 @@ def exchanges(siesta_app):
         call(f"analyser_{method}", "POST", f"/analyser/{method}", json={**LOG, **extra})
     call("analyser_directly_follows", "POST", "/analyser/directly_follows", json={**LOG, "return_csv": True})
 
+    # Pipelines: a stored pipeline, run, inspected and removed.
+    call("pipelines_operators", "GET", "/pipelines/operators")
+    spec = {"name": "contract", "nodes": [
+        {"id": "src", "operator": "source.log", "params": LOG},
+        {"id": "df", "operator": "analyser.directly_follows"},
+        {"id": "any", "operator": "condition.threshold", "params": {"metric": {"agg": "count"}}},
+        {"id": "model", "operator": "analyser.dfg_model"},
+    ], "edges": [{"from": "src.log", "to": "df.log"}, {"from": "df.table", "to": "any.input"},
+                 {"from": "src.log", "to": "model.log"}],
+        "triggers": [{"id": "hourly", "type": "schedule", "cron": "0 * * * *"}]}
+    call("pipelines_validate", "POST", "/pipelines/validate", json=spec)
+    call("pipelines_validate", "POST", "/pipelines/validate", json={**spec, "edges": []})
+    call("pipelines_create", "POST", "/pipelines/create", expect=400, json={**spec, "edges": []})
+    pipeline_id = call("pipelines_create", "POST", "/pipelines/create", json=spec)["pipeline"]["id"]
+    call("pipelines_update", "PUT", "/pipelines/update", params={"pipeline_id": pipeline_id, "version": 1},
+         json={**spec, "description": "changed"})
+    call("pipelines_update", "PUT", "/pipelines/update", expect=409, params={"pipeline_id": pipeline_id, "version": 1},
+         json=spec)
+    call("pipelines_update", "PUT", "/pipelines/update", expect=404, params={"pipeline_id": "missing", "version": 1},
+         json=spec)
+    call("pipelines_update", "PUT", "/pipelines/update", expect=400, params={"pipeline_id": pipeline_id, "version": 2},
+         json={**spec, "edges": []})
+    call("pipelines_set_enabled", "POST", "/pipelines/set_enabled", params={"pipeline_id": pipeline_id, "enabled": False})
+    call("pipelines_set_enabled", "POST", "/pipelines/set_enabled", expect=404,
+         params={"pipeline_id": "missing", "enabled": False})
+    run = call("pipelines_run", "POST", "/pipelines/run", json={"pipeline_id": pipeline_id})
+    call("pipelines_run", "POST", "/pipelines/run", json={"spec": spec})
+    accepted = call("pipelines_run", "POST", "/pipelines/run", expect=202, json={"pipeline_id": pipeline_id},
+                    headers={"Prefer": "respond-async"})
+    call("tasks_retrieve", "GET", "/tasks/retrieve", params={"pid": accepted["pid"], "wait": True})
+    call("pipelines_runs", "GET", "/pipelines/runs", params={"pipeline_id": pipeline_id})
+    call("pipelines_run_status", "GET", "/pipelines/run_status", params={"pid": run["pid"]})
+    call("pipelines_run_status", "GET", "/pipelines/run_status", expect=404, params={"pid": "no-such-run"})
+    output = {"pid": run["pid"], "node": "df", "port": "table"}
+    call("pipelines_output", "GET", "/pipelines/output", params=output)
+    call("pipelines_output", "GET", "/pipelines/output", params={**output, "as_json": True})
+    call("pipelines_output", "GET", "/pipelines/output", params={**output, "node": "any", "port": "alert"})
+    call("pipelines_output", "GET", "/pipelines/output", params={**output, "node": "model", "port": "model"})
+    call("pipelines_output", "GET", "/pipelines/output", expect=404, params={**output, "node": "missing"})
+    call("pipelines_list", "GET", "/pipelines/list")
+    call("pipelines_inspect", "GET", "/pipelines/inspect", params={"pipeline_id": pipeline_id})
+    alerts = call("pipelines_alerts", "GET", "/pipelines/alerts", params={"pipeline_id": pipeline_id})["alerts"]
+    call("pipelines_acknowledge_alert", "POST", "/pipelines/acknowledge_alert", params={"alert_id": alerts[0]["alert_id"]})
+    call("pipelines_acknowledge_alert", "POST", "/pipelines/acknowledge_alert", expect=404, params={"alert_id": "missing"})
+    call("pipelines_watchdog", "GET", "/pipelines/watchdog")
+    call("pipelines_delete", "DELETE", "/pipelines/delete", params={"pipeline_id": pipeline_id})
+    call("pipelines_delete", "DELETE", "/pipelines/delete", expect=404, params={"pipeline_id": pipeline_id})
+    call("pipelines_inspect", "GET", "/pipelines/inspect", expect=404, params={"pipeline_id": pipeline_id})
+
     # Generation: a log learnt from the contract log, then downloaded.
     generated = {"log_name": "contract_generated", "storage_namespace": CONTRACT_NAMESPACE}
     batch = call("generation_run", "POST", "/generation/run", json={

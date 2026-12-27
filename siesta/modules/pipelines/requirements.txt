@@ -1,0 +1,2 @@
+croniter>=2.0
+confluent-kafka>=2.6

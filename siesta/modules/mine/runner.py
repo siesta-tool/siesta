@@ -42,6 +42,7 @@ class MiningRun:
         self.files = module.files
         self.metadata: MetaData = module.log_of(config)
         self.name = module.result_name(config, "mining_results")
+        self.mined_traces: int | None = None  # Set by mine(): the number of evolved traces mined.
 
     def _miners(self) -> list[tuple[str, Callable[[DataFrame, MetaData], DataFrame]]]:
         """Return the miners of the requested categories, in a fixed order."""
@@ -86,6 +87,9 @@ class MiningRun:
         # The miners do not use the per-event attributes, which are large. Projecting them away
         # before caching also allows Catalyst to prune them from the Delta scan.
         evolved_df = evolved_df.select("trace_id", "activity", "position", "start_timestamp").cache()
+        self.mined_traces = evolved_df.select("trace_id").distinct().count()
+        logger.info(f"Mining {self.mined_traces} of {self.metadata.trace_count} traces "
+                    f"({'evolved since the last mining' if incremental else 'all'}).")
 
         raw_results = [(category, miner(evolved_df, self.metadata)) for category, miner in self._miners()]
         constraints_df = None

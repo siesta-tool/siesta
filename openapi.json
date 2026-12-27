@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Siesta Framework API",
-    "version": "1.1.0"
+    "version": "1.2.0"
   },
   "paths": {
     "/analyser/directly_follows": {
@@ -3334,6 +3334,1476 @@
         }
       }
     },
+    "/pipelines/operators": {
+      "get": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Operators",
+        "description": "Describe the operators that pipelines are built from.\n\nFor each operator: its category (`source`, `query`, `mining`, `analyser`, `condition`, `sink`),\ntyped input and output ports, the JSON schema of its `params`, and the parameters that a binding\nedge may set. `binding_shapes` lists the shapes of a binding that each port type can produce, and\n`pipeline_schema` is the JSON schema of a pipeline definition.",
+        "operationId": "pipelines_operators",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorsResponse",
+                  "title": "Response Pipelines Operators"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/validate": {
+      "post": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Validate",
+        "description": "Check a pipeline definition without storing it.\n\nReports every problem with the node (`node_id`), edge (`edge_index`), trigger (`trigger_id`) and\nparameter or port (`field`) it concerns. `plan` groups the nodes into stages; the nodes of a stage\ncan run concurrently.\n\n**Definition:**\n- `nodes`: `{id, operator, params, on_error, on_empty_binding, label, ui}`; operators from `operators`.\n- `edges`: `{\"from\": \"a.table\", \"to\": \"b.input\"}` (data), `{\"from\": \"a.table\", \"to\": \"b.param:activity_pairs\",\n  \"bind\": {...}}` (binding), or `{\"from\": \"a\", \"to\": \"b\", \"kind\": \"after\"}` (ordering only).\n- `triggers`: `schedule` (`cron` or `interval_seconds`), `data` (`log_name`, `min_new_events`,\n  `debounce_seconds`), `pipeline` (`pipeline_id`, `on`).",
+        "operationId": "pipelines_validate",
+        "parameters": [
+          {
+            "name": "pipeline_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Id of the stored pipeline the definition is for, to check cycles of pipeline triggers",
+              "title": "Pipeline Id"
+            },
+            "description": "Id of the stored pipeline the definition is for, to check cycles of pipeline triggers"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PipelineSpec"
+              },
+              "examples": {
+                "example": {
+                  "summary": "A pipeline with mining, analyses, a binding and a condition",
+                  "value": {
+                    "name": "Orders watch",
+                    "description": "Reuse incremental mining for rare rules, watch bottlenecks and test them for temporal deviations",
+                    "triggers": [
+                      {
+                        "id": "hourly",
+                        "type": "schedule",
+                        "cron": "0 * * * *"
+                      },
+                      {
+                        "id": "new_events",
+                        "type": "data",
+                        "log_name": "orders",
+                        "min_new_events": 100,
+                        "debounce_seconds": 60
+                      }
+                    ],
+                    "nodes": [
+                      {
+                        "id": "src",
+                        "operator": "source.log",
+                        "params": {
+                          "log_name": "orders"
+                        },
+                        "ui": {
+                          "x": 40,
+                          "y": 160
+                        }
+                      },
+                      {
+                        "id": "mine",
+                        "operator": "mining.run",
+                        "params": {
+                          "categories": [
+                            "ordered"
+                          ]
+                        },
+                        "ui": {
+                          "x": 260,
+                          "y": 40
+                        }
+                      },
+                      {
+                        "id": "rare",
+                        "operator": "analyser.rare_rules",
+                        "params": {
+                          "support_threshold": 0.05
+                        },
+                        "ui": {
+                          "x": 480,
+                          "y": 40
+                        }
+                      },
+                      {
+                        "id": "bn",
+                        "operator": "analyser.bottlenecks",
+                        "params": {
+                          "support_threshold": 0.1
+                        },
+                        "ui": {
+                          "x": 260,
+                          "y": 220
+                        }
+                      },
+                      {
+                        "id": "td",
+                        "operator": "analyser.temporal_deviations",
+                        "params": {
+                          "separating_key": "channel",
+                          "separating_groups": [
+                            [
+                              "web"
+                            ]
+                          ]
+                        },
+                        "ui": {
+                          "x": 480,
+                          "y": 300
+                        }
+                      },
+                      {
+                        "id": "slow",
+                        "operator": "condition.threshold",
+                        "ui": {
+                          "x": 480,
+                          "y": 200
+                        },
+                        "params": {
+                          "metric": {
+                            "agg": "count",
+                            "where": [
+                              {
+                                "column": "is_bottleneck",
+                                "op": "eq",
+                                "value": true
+                              }
+                            ]
+                          },
+                          "op": ">=",
+                          "value": 1,
+                          "severity": "warning",
+                          "message": "{value} bottleneck(s) in orders"
+                        }
+                      },
+                      {
+                        "id": "keep",
+                        "operator": "sink.result",
+                        "params": {
+                          "name": "insights"
+                        },
+                        "ui": {
+                          "x": 700,
+                          "y": 160
+                        }
+                      }
+                    ],
+                    "edges": [
+                      {
+                        "from": "src.log",
+                        "to": "mine.log"
+                      },
+                      {
+                        "from": "src.log",
+                        "to": "rare.log"
+                      },
+                      {
+                        "from": "src.log",
+                        "to": "bn.log"
+                      },
+                      {
+                        "from": "src.log",
+                        "to": "td.log"
+                      },
+                      {
+                        "from": "mine.constraints",
+                        "to": "rare.constraints"
+                      },
+                      {
+                        "from": "bn.table",
+                        "to": "td.param:activity_pairs",
+                        "bind": {
+                          "as": "pairs",
+                          "columns": [
+                            "source",
+                            "target"
+                          ],
+                          "order_by": "impact_score",
+                          "limit": 10
+                        }
+                      },
+                      {
+                        "from": "bn.table",
+                        "to": "slow.input"
+                      },
+                      {
+                        "from": "rare.table",
+                        "to": "keep.input"
+                      },
+                      {
+                        "from": "td.table",
+                        "to": "keep.input"
+                      },
+                      {
+                        "from": "slow.alert",
+                        "to": "keep.input"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Pipelines Validate",
+                  "$ref": "#/components/schemas/PipelineValidationResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/create": {
+      "post": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Create",
+        "description": "Store a pipeline. It is validated first; an invalid definition is rejected with the problems in\n`details` (see `validate`). Enabled pipelines are started by the watchdog on their triggers.",
+        "operationId": "pipelines_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PipelineSpec"
+              },
+              "examples": {
+                "example": {
+                  "summary": "A pipeline with mining, analyses, a binding and a condition",
+                  "value": {
+                    "name": "Orders watch",
+                    "description": "Reuse incremental mining for rare rules, watch bottlenecks and test them for temporal deviations",
+                    "triggers": [
+                      {
+                        "id": "hourly",
+                        "type": "schedule",
+                        "cron": "0 * * * *"
+                      },
+                      {
+                        "id": "new_events",
+                        "type": "data",
+                        "log_name": "orders",
+                        "min_new_events": 100,
+                        "debounce_seconds": 60
+                      }
+                    ],
+                    "nodes": [
+                      {
+                        "id": "src",
+                        "operator": "source.log",
+                        "params": {
+                          "log_name": "orders"
+                        },
+                        "ui": {
+                          "x": 40,
+                          "y": 160
+                        }
+                      },
+                      {
+                        "id": "mine",
+                        "operator": "mining.run",
+                        "params": {
+                          "categories": [
+                            "ordered"
+                          ]
+                        },
+                        "ui": {
+                          "x": 260,
+                          "y": 40
+                        }
+                      },
+                      {
+                        "id": "rare",
+                        "operator": "analyser.rare_rules",
+                        "params": {
+                          "support_threshold": 0.05
+                        },
+                        "ui": {
+                          "x": 480,
+                          "y": 40
+                        }
+                      },
+                      {
+                        "id": "bn",
+                        "operator": "analyser.bottlenecks",
+                        "params": {
+                          "support_threshold": 0.1
+                        },
+                        "ui": {
+                          "x": 260,
+                          "y": 220
+                        }
+                      },
+                      {
+                        "id": "td",
+                        "operator": "analyser.temporal_deviations",
+                        "params": {
+                          "separating_key": "channel",
+                          "separating_groups": [
+                            [
+                              "web"
+                            ]
+                          ]
+                        },
+                        "ui": {
+                          "x": 480,
+                          "y": 300
+                        }
+                      },
+                      {
+                        "id": "slow",
+                        "operator": "condition.threshold",
+                        "ui": {
+                          "x": 480,
+                          "y": 200
+                        },
+                        "params": {
+                          "metric": {
+                            "agg": "count",
+                            "where": [
+                              {
+                                "column": "is_bottleneck",
+                                "op": "eq",
+                                "value": true
+                              }
+                            ]
+                          },
+                          "op": ">=",
+                          "value": 1,
+                          "severity": "warning",
+                          "message": "{value} bottleneck(s) in orders"
+                        }
+                      },
+                      {
+                        "id": "keep",
+                        "operator": "sink.result",
+                        "params": {
+                          "name": "insights"
+                        },
+                        "ui": {
+                          "x": 700,
+                          "y": 160
+                        }
+                      }
+                    ],
+                    "edges": [
+                      {
+                        "from": "src.log",
+                        "to": "mine.log"
+                      },
+                      {
+                        "from": "src.log",
+                        "to": "rare.log"
+                      },
+                      {
+                        "from": "src.log",
+                        "to": "bn.log"
+                      },
+                      {
+                        "from": "src.log",
+                        "to": "td.log"
+                      },
+                      {
+                        "from": "mine.constraints",
+                        "to": "rare.constraints"
+                      },
+                      {
+                        "from": "bn.table",
+                        "to": "td.param:activity_pairs",
+                        "bind": {
+                          "as": "pairs",
+                          "columns": [
+                            "source",
+                            "target"
+                          ],
+                          "order_by": "impact_score",
+                          "limit": 10
+                        }
+                      },
+                      {
+                        "from": "bn.table",
+                        "to": "slow.input"
+                      },
+                      {
+                        "from": "rare.table",
+                        "to": "keep.input"
+                      },
+                      {
+                        "from": "td.table",
+                        "to": "keep.input"
+                      },
+                      {
+                        "from": "slow.alert",
+                        "to": "keep.input"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineResponse",
+                  "title": "Response Pipelines Create"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The definition is invalid; `details` lists the problems",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/update": {
+      "put": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Update",
+        "description": "Replace the definition of a pipeline.\n\nThe change is rejected with 409 if the pipeline was changed since `version` was read; read it\nagain and reapply the change. Runs that have started keep their definition.",
+        "operationId": "pipelines_update",
+        "parameters": [
+          {
+            "name": "pipeline_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Id of the pipeline",
+              "title": "Pipeline Id"
+            },
+            "description": "Id of the pipeline"
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "description": "Version the change is based on, as returned by inspect",
+              "title": "Version"
+            },
+            "description": "Version the change is based on, as returned by inspect"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PipelineSpec"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Pipelines Update",
+                  "$ref": "#/components/schemas/PipelineResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such pipeline",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The definition is invalid; `details` lists the problems",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The pipeline was changed in the meantime (version mismatch)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/set_enabled": {
+      "post": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Set Enabled",
+        "description": "Enable or disable the triggers of a pipeline. It can still be run with `run`.",
+        "operationId": "pipelines_set_enabled",
+        "parameters": [
+          {
+            "name": "pipeline_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Id of the pipeline",
+              "title": "Pipeline Id"
+            },
+            "description": "Id of the pipeline"
+          },
+          {
+            "name": "enabled",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "boolean",
+              "description": "Whether the watchdog starts the pipeline",
+              "title": "Enabled"
+            },
+            "description": "Whether the watchdog starts the pipeline"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Pipelines Set Enabled",
+                  "$ref": "#/components/schemas/PipelineResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such pipeline",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/delete": {
+      "delete": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Delete",
+        "description": "Delete a pipeline and its state. Its runs and alerts are kept until they are evicted.",
+        "operationId": "pipelines_delete",
+        "parameters": [
+          {
+            "name": "pipeline_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Id of the pipeline",
+              "title": "Pipeline Id"
+            },
+            "description": "Id of the pipeline"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Pipelines Delete",
+                  "$ref": "#/components/schemas/DeletePipelineResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such pipeline",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/list": {
+      "get": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api List",
+        "description": "List the stored pipelines with their last run, next scheduled run and number of open alerts.",
+        "operationId": "pipelines_list",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineListResponse",
+                  "title": "Response Pipelines List"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/inspect": {
+      "get": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Inspect",
+        "description": "Show a pipeline: its definition, validation warnings, last run, next scheduled run and open alerts.",
+        "operationId": "pipelines_inspect",
+        "parameters": [
+          {
+            "name": "pipeline_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Id of the pipeline",
+              "title": "Pipeline Id"
+            },
+            "description": "Id of the pipeline"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Pipelines Inspect",
+                  "$ref": "#/components/schemas/PipelineResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such pipeline",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/run": {
+      "post": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Run",
+        "description": "Run a stored pipeline (`pipeline_id`), or a definition without storing it (`spec`), e.g. to try it\nout in an editor.\n\nIndependent branches run concurrently. The response lists the state of every node, the summaries\nof its outputs, the alerts raised and the named results. `run_status` shows the progress while the\nrun is active, and `output` serves the outputs. Conditions of a definition that is not stored\nhave no memory between runs.",
+        "operationId": "pipelines_run",
+        "parameters": [
+          {
+            "name": "Prefer",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`",
+              "title": "Prefer"
+            },
+            "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunRequest"
+              },
+              "examples": {
+                "stored": {
+                  "summary": "Run a stored pipeline",
+                  "value": {
+                    "pipeline_id": "0123456789abcdef"
+                  }
+                },
+                "adhoc": {
+                  "summary": "Run a definition without storing it",
+                  "value": {
+                    "spec": {
+                      "name": "Orders watch",
+                      "description": "Reuse incremental mining for rare rules, watch bottlenecks and test them for temporal deviations",
+                      "triggers": [
+                        {
+                          "id": "hourly",
+                          "type": "schedule",
+                          "cron": "0 * * * *"
+                        },
+                        {
+                          "id": "new_events",
+                          "type": "data",
+                          "log_name": "orders",
+                          "min_new_events": 100,
+                          "debounce_seconds": 60
+                        }
+                      ],
+                      "nodes": [
+                        {
+                          "id": "src",
+                          "operator": "source.log",
+                          "params": {
+                            "log_name": "orders"
+                          },
+                          "ui": {
+                            "x": 40,
+                            "y": 160
+                          }
+                        },
+                        {
+                          "id": "mine",
+                          "operator": "mining.run",
+                          "params": {
+                            "categories": [
+                              "ordered"
+                            ]
+                          },
+                          "ui": {
+                            "x": 260,
+                            "y": 40
+                          }
+                        },
+                        {
+                          "id": "rare",
+                          "operator": "analyser.rare_rules",
+                          "params": {
+                            "support_threshold": 0.05
+                          },
+                          "ui": {
+                            "x": 480,
+                            "y": 40
+                          }
+                        },
+                        {
+                          "id": "bn",
+                          "operator": "analyser.bottlenecks",
+                          "params": {
+                            "support_threshold": 0.1
+                          },
+                          "ui": {
+                            "x": 260,
+                            "y": 220
+                          }
+                        },
+                        {
+                          "id": "td",
+                          "operator": "analyser.temporal_deviations",
+                          "params": {
+                            "separating_key": "channel",
+                            "separating_groups": [
+                              [
+                                "web"
+                              ]
+                            ]
+                          },
+                          "ui": {
+                            "x": 480,
+                            "y": 300
+                          }
+                        },
+                        {
+                          "id": "slow",
+                          "operator": "condition.threshold",
+                          "ui": {
+                            "x": 480,
+                            "y": 200
+                          },
+                          "params": {
+                            "metric": {
+                              "agg": "count",
+                              "where": [
+                                {
+                                  "column": "is_bottleneck",
+                                  "op": "eq",
+                                  "value": true
+                                }
+                              ]
+                            },
+                            "op": ">=",
+                            "value": 1,
+                            "severity": "warning",
+                            "message": "{value} bottleneck(s) in orders"
+                          }
+                        },
+                        {
+                          "id": "keep",
+                          "operator": "sink.result",
+                          "params": {
+                            "name": "insights"
+                          },
+                          "ui": {
+                            "x": 700,
+                            "y": 160
+                          }
+                        }
+                      ],
+                      "edges": [
+                        {
+                          "from": "src.log",
+                          "to": "mine.log"
+                        },
+                        {
+                          "from": "src.log",
+                          "to": "rare.log"
+                        },
+                        {
+                          "from": "src.log",
+                          "to": "bn.log"
+                        },
+                        {
+                          "from": "src.log",
+                          "to": "td.log"
+                        },
+                        {
+                          "from": "mine.constraints",
+                          "to": "rare.constraints"
+                        },
+                        {
+                          "from": "bn.table",
+                          "to": "td.param:activity_pairs",
+                          "bind": {
+                            "as": "pairs",
+                            "columns": [
+                              "source",
+                              "target"
+                            ],
+                            "order_by": "impact_score",
+                            "limit": 10
+                          }
+                        },
+                        {
+                          "from": "bn.table",
+                          "to": "slow.input"
+                        },
+                        {
+                          "from": "rare.table",
+                          "to": "keep.input"
+                        },
+                        {
+                          "from": "td.table",
+                          "to": "keep.input"
+                        },
+                        {
+                          "from": "slow.alert",
+                          "to": "keep.input"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Returned immediately with the task pid in the header; the body is sent once the task has finished. A failure is reported in the body as an `ErrorResponse`, whose `code` is 400 or higher; the HTTP status stays 200. Send `Prefer: respond-async` to get the actual status and media type from `/tasks/retrieve` instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response 200 Pipelines Run",
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/PipelineRunResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "X-Siesta-PID": {
+                "description": "Pid of the task executing this request (see `/tasks`)",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "With `Prefer: respond-async`: the task was accepted. Its result, with the actual status and media type, is served by the `Location` (`/tasks/retrieve`; add `wait=true` to wait for it).",
+            "headers": {
+              "X-Siesta-PID": {
+                "description": "Pid of the task executing this request (see `/tasks`)",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "URL of the result",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskAcceptedResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/runs": {
+      "get": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Runs",
+        "description": "List pipeline runs, newest first: manual runs and those started by the watchdog.",
+        "operationId": "pipelines_runs",
+        "parameters": [
+          {
+            "name": "pipeline_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only runs of this pipeline",
+              "title": "Pipeline Id"
+            },
+            "description": "Only runs of this pipeline"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Pipelines Runs",
+                  "$ref": "#/components/schemas/PipelineRunsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/run_status": {
+      "get": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Run Status",
+        "description": "Show the progress of a run: the state, timings, bindings, outputs and errors of every node.\n\nPoll it while the run is active to animate an editor; it is also available after the run.",
+        "operationId": "pipelines_run_status",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Pid of the run",
+              "title": "Pid"
+            },
+            "description": "Pid of the run"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Pipelines Run Status",
+                  "$ref": "#/components/schemas/PipelineRunResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such pipeline run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/output": {
+      "get": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Output",
+        "description": "Serve an output of a node of a run: a table as CSV (or JSON rows with `as_json`), a JSON result,\nor a model file.",
+        "operationId": "pipelines_output",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Pid of the run",
+              "title": "Pid"
+            },
+            "description": "Pid of the run"
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Node id",
+              "title": "Node"
+            },
+            "description": "Node id"
+          },
+          {
+            "name": "port",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Output port of the node, e.g. 'table'",
+              "title": "Port"
+            },
+            "description": "Output port of the node, e.g. 'table'"
+          },
+          {
+            "name": "file",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Index of the file, for outputs stored as several files (a model: native file, PNG, HTML)",
+              "default": 0,
+              "title": "File"
+            },
+            "description": "Index of the file, for outputs stored as several files (a model: native file, PNG, HTML)"
+          },
+          {
+            "name": "as_json",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Return a table as JSON rows instead of CSV",
+              "default": false,
+              "title": "As Json"
+            },
+            "description": "Return a table as JSON rows instead of CSV"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Pipelines Output",
+                  "$ref": "#/components/schemas/PipelineOutputResponse"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such run, node or output",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/alerts": {
+      "get": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Alerts",
+        "description": "List the alerts raised by the conditions of pipelines, most recently fired first.\n\nWhile an alert is open, the same condition raising again increments its `occurrences`.",
+        "operationId": "pipelines_alerts",
+        "parameters": [
+          {
+            "name": "pipeline_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only alerts of this pipeline",
+              "title": "Pipeline Id"
+            },
+            "description": "Only alerts of this pipeline"
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(open|acknowledged)$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "open or acknowledged",
+              "title": "State"
+            },
+            "description": "open or acknowledged"
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only alerts fired at or after this ISO 8601 time",
+              "title": "Since"
+            },
+            "description": "Only alerts fired at or after this ISO 8601 time"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Pipelines Alerts",
+                  "$ref": "#/components/schemas/AlertsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/acknowledge_alert": {
+      "post": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Acknowledge Alert",
+        "description": "Acknowledge (close) an alert. When its condition raises again, a new alert is created.",
+        "operationId": "pipelines_acknowledge_alert",
+        "parameters": [
+          {
+            "name": "alert_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Id of the alert",
+              "title": "Alert Id"
+            },
+            "description": "Id of the alert"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Pipelines Acknowledge Alert",
+                  "$ref": "#/components/schemas/AlertResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such alert",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pipelines/watchdog": {
+      "get": {
+        "tags": [
+          "pipelines"
+        ],
+        "summary": "Api Watchdog",
+        "description": "Show the watchdog: whether it is enabled and runs in this process, and the next time each schedule\ntrigger fires.",
+        "operationId": "pipelines_watchdog",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchdogStatusResponse",
+                  "title": "Response Pipelines Watchdog"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/config": {
       "get": {
         "tags": [
@@ -4225,6 +5695,154 @@
         ],
         "title": "AdHocQueryResponse"
       },
+      "AlertResponse": {
+        "properties": {
+          "alert_id": {
+            "type": "string",
+            "title": "Alert Id"
+          },
+          "pipeline_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Id"
+          },
+          "pipeline_name": {
+            "type": "string",
+            "title": "Pipeline Name"
+          },
+          "node_id": {
+            "type": "string",
+            "title": "Node Id"
+          },
+          "pid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pid",
+            "description": "Run that raised the alert last"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "acknowledged"
+            ],
+            "title": "State"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "critical"
+            ],
+            "title": "Severity"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "value": {
+            "title": "Value"
+          },
+          "threshold": {
+            "title": "Threshold"
+          },
+          "details": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Details"
+          },
+          "fired_at": {
+            "type": "string",
+            "title": "Fired At"
+          },
+          "last_fired_at": {
+            "type": "string",
+            "title": "Last Fired At"
+          },
+          "occurrences": {
+            "type": "integer",
+            "title": "Occurrences",
+            "description": "Runs that raised the alert while it was open"
+          },
+          "acknowledged_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acknowledged At"
+          },
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "alert_id",
+          "pipeline_id",
+          "pipeline_name",
+          "node_id",
+          "pid",
+          "state",
+          "severity",
+          "message",
+          "value",
+          "threshold",
+          "details",
+          "fired_at",
+          "last_fired_at",
+          "occurrences",
+          "acknowledged_at",
+          "code"
+        ],
+        "title": "AlertResponse"
+      },
+      "AlertsResponse": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/PipelineAlert"
+            },
+            "type": "array",
+            "title": "Alerts",
+            "description": "Most recently fired first"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "total",
+          "alerts"
+        ],
+        "title": "AlertsResponse"
+      },
       "AttributeDeviationsConfig": {
         "properties": {
           "log_name": {
@@ -4623,6 +6241,113 @@
         ],
         "title": "BatchesResponse"
       },
+      "BindSpec": {
+        "properties": {
+          "as": {
+            "type": "string",
+            "enum": [
+              "list",
+              "pairs",
+              "value",
+              "rows",
+              "format",
+              "trace_group"
+            ],
+            "title": "As"
+          },
+          "where": {
+            "items": {
+              "$ref": "#/components/schemas/RowFilter"
+            },
+            "type": "array",
+            "title": "Where"
+          },
+          "order_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order By"
+          },
+          "descending": {
+            "type": "boolean",
+            "title": "Descending",
+            "default": true
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Columns"
+          },
+          "agg": {
+            "type": "string",
+            "enum": [
+              "first",
+              "count",
+              "sum",
+              "avg",
+              "min",
+              "max"
+            ],
+            "title": "Agg",
+            "default": "first"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path",
+            "description": "Dot-separated path in a JSON result, e.g. 'support'"
+          },
+          "template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template",
+            "description": "For 'format': e.g. '{value} B' or '{values}'"
+          },
+          "separator": {
+            "type": "string",
+            "title": "Separator",
+            "default": " "
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "as"
+        ],
+        "title": "BindSpec",
+        "description": "How a result is turned into a parameter value.\n\nThe rows of a table are first filtered (``where``), ordered (``order_by``) and truncated\n(``limit``); ``columns`` selects the columns used. ``as`` then selects the shape:\n\n    list         The values of one column, without duplicates.\n    pairs        The values of two columns, as ``[[a, b], ...]``.\n    value        One value: ``agg`` of one column (``first`` by default); for a JSON result,\n                 the value at ``path``.\n    rows         The rows, as a list of objects.\n    format       A string: ``template`` with ``{value}`` (the first value) or ``{values}``\n                 (all values joined by ``separator``).\n    trace_group  The traces of a ``traces`` result, as the target group of a comparison."
+      },
       "Body_indexing_upload": {
         "properties": {
           "log_file": {
@@ -4901,6 +6626,51 @@
         ],
         "title": "ConfigChangeResponse"
       },
+      "DataTrigger": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Id"
+          },
+          "type": {
+            "type": "string",
+            "const": "data",
+            "title": "Type"
+          },
+          "log_name": {
+            "type": "string",
+            "title": "Log Name"
+          },
+          "storage_namespace": {
+            "type": "string",
+            "title": "Storage Namespace",
+            "default": "siesta"
+          },
+          "min_new_events": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Min New Events",
+            "description": "Events that must have been added since the last run",
+            "default": 1
+          },
+          "debounce_seconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Debounce Seconds",
+            "description": "Wait until no events have arrived for this long",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "log_name"
+        ],
+        "title": "DataTrigger"
+      },
       "DeclareConstraint": {
         "properties": {
           "template": {
@@ -5006,6 +6776,31 @@
           "storage_namespace"
         ],
         "title": "DeleteNamespaceResponse"
+      },
+      "DeletePipelineResponse": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code",
+            "description": "200"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "pipeline_id": {
+            "type": "string",
+            "title": "Pipeline Id"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "pipeline_id"
+        ],
+        "title": "DeletePipelineResponse"
       },
       "DetectedTrace": {
         "properties": {
@@ -5267,6 +7062,46 @@
         "additionalProperties": true,
         "type": "object",
         "title": "DurationsConfig"
+      },
+      "EdgeSpec": {
+        "properties": {
+          "from": {
+            "type": "string",
+            "title": "From",
+            "description": "'<node>.<port>', or '<node>' for an after edge"
+          },
+          "to": {
+            "type": "string",
+            "title": "To",
+            "description": "'<node>.<port>', '<node>.param:<field>' (with bind), or '<node>' for an after edge"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "data",
+              "after"
+            ],
+            "title": "Kind",
+            "default": "data"
+          },
+          "bind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BindSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "title": "EdgeSpec"
       },
       "ErrorResponse": {
         "properties": {
@@ -6527,6 +8362,392 @@
         ],
         "title": "NamespacesResponse"
       },
+      "NodeRunState": {
+        "properties": {
+          "operator": {
+            "type": "string",
+            "title": "Operator"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "completed",
+              "failed",
+              "skipped",
+              "cancelled"
+            ],
+            "title": "State"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration",
+            "description": "Seconds"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Why the node was skipped"
+          },
+          "bindings": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bindings",
+            "description": "Values set by bindings (previews of long lists)"
+          },
+          "outputs": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outputs",
+            "description": "Summary of each output: counts and a preview"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files",
+            "description": "Stored files of each output"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary",
+            "description": "Details of the execution, e.g. a webhook's status"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "operator",
+          "state"
+        ],
+        "title": "NodeRunState"
+      },
+      "NodeSpec": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Id"
+          },
+          "operator": {
+            "type": "string",
+            "title": "Operator",
+            "description": "Operator id from GET /pipelines/operators, e.g. 'analyser.bottlenecks'"
+          },
+          "params": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Params"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "on_error": {
+            "type": "string",
+            "enum": [
+              "fail_run",
+              "continue"
+            ],
+            "title": "On Error",
+            "description": "fail_run: a failure fails the run; continue: the nodes downstream are skipped and the other branches continue",
+            "default": "fail_run"
+          },
+          "on_empty_binding": {
+            "type": "string",
+            "enum": [
+              "skip",
+              "use_default"
+            ],
+            "title": "On Empty Binding",
+            "description": "When a binding yields no value: skip the node, or run it with the static or default value of the parameter",
+            "default": "skip"
+          },
+          "ui": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Ui",
+            "description": "Opaque layout data of a visual editor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "operator"
+        ],
+        "title": "NodeSpec"
+      },
+      "OperatorDescription": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "Operator id used in a node, e.g. 'analyser.bottlenecks'"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "source",
+              "query",
+              "mining",
+              "analyser",
+              "condition",
+              "sink"
+            ],
+            "title": "Category"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorPort"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorPort"
+            },
+            "type": "array",
+            "title": "Outputs"
+          },
+          "params_schema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Params Schema",
+            "description": "JSON schema of the node's params"
+          },
+          "bindable": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Bindable",
+            "description": "Parameters that a binding edge may set, with the accepted shapes"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id",
+          "category",
+          "title",
+          "description",
+          "inputs",
+          "outputs",
+          "params_schema",
+          "bindable"
+        ],
+        "title": "OperatorDescription"
+      },
+      "OperatorPort": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Types",
+            "description": "Port types the port produces (outputs: one) or accepts (inputs)"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required"
+          },
+          "multiple": {
+            "type": "boolean",
+            "title": "Multiple",
+            "description": "Whether several edges may end at this input"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Columns",
+            "description": "Known columns of a table output, for bindings; may be empty"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "name",
+          "types",
+          "required",
+          "multiple",
+          "columns",
+          "description"
+        ],
+        "title": "OperatorPort"
+      },
+      "OperatorsResponse": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "port_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Port Types"
+          },
+          "binding_shapes": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Binding Shapes",
+            "description": "Binding shapes each port type can produce"
+          },
+          "operators": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorDescription"
+            },
+            "type": "array",
+            "title": "Operators"
+          },
+          "pipeline_schema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Pipeline Schema",
+            "description": "JSON schema of a pipeline definition (nodes, edges, triggers)"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "port_types",
+          "binding_shapes",
+          "operators",
+          "pipeline_schema"
+        ],
+        "title": "OperatorsResponse"
+      },
       "PairStatistics": {
         "properties": {
           "source": {
@@ -6589,6 +8810,868 @@
           "uploaded_at"
         ],
         "title": "PendingBatch"
+      },
+      "PipelineAlert": {
+        "properties": {
+          "alert_id": {
+            "type": "string",
+            "title": "Alert Id"
+          },
+          "pipeline_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Id"
+          },
+          "pipeline_name": {
+            "type": "string",
+            "title": "Pipeline Name"
+          },
+          "node_id": {
+            "type": "string",
+            "title": "Node Id"
+          },
+          "pid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pid",
+            "description": "Run that raised the alert last"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "acknowledged"
+            ],
+            "title": "State"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "critical"
+            ],
+            "title": "Severity"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "value": {
+            "title": "Value"
+          },
+          "threshold": {
+            "title": "Threshold"
+          },
+          "details": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Details"
+          },
+          "fired_at": {
+            "type": "string",
+            "title": "Fired At"
+          },
+          "last_fired_at": {
+            "type": "string",
+            "title": "Last Fired At"
+          },
+          "occurrences": {
+            "type": "integer",
+            "title": "Occurrences",
+            "description": "Runs that raised the alert while it was open"
+          },
+          "acknowledged_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acknowledged At"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "alert_id",
+          "pipeline_id",
+          "pipeline_name",
+          "node_id",
+          "pid",
+          "state",
+          "severity",
+          "message",
+          "value",
+          "threshold",
+          "details",
+          "fired_at",
+          "last_fired_at",
+          "occurrences",
+          "acknowledged_at"
+        ],
+        "title": "PipelineAlert"
+      },
+      "PipelineDefinition": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version",
+            "description": "Incremented on every change; pass it to /pipelines/update"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "concurrency": {
+            "type": "string",
+            "enum": [
+              "skip",
+              "queue"
+            ],
+            "title": "Concurrency"
+          },
+          "max_parallel": {
+            "type": "integer",
+            "title": "Max Parallel"
+          },
+          "triggers": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Triggers"
+          },
+          "nodes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "edges": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Edges"
+          },
+          "ui": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Ui"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "name",
+          "description",
+          "enabled",
+          "concurrency",
+          "max_parallel",
+          "triggers",
+          "nodes",
+          "edges",
+          "ui",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "PipelineDefinition"
+      },
+      "PipelineListResponse": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "pipelines": {
+            "items": {
+              "$ref": "#/components/schemas/PipelineSummary"
+            },
+            "type": "array",
+            "title": "Pipelines"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "total",
+          "pipelines"
+        ],
+        "title": "PipelineListResponse"
+      },
+      "PipelineOutputResponse": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "pid": {
+            "type": "string",
+            "title": "Pid"
+          },
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "port": {
+            "type": "string",
+            "title": "Port"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "data": {
+            "title": "Data",
+            "description": "Rows of a table, or the content of a JSON result"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "pid",
+          "node",
+          "port",
+          "type",
+          "data"
+        ],
+        "title": "PipelineOutputResponse"
+      },
+      "PipelineResponse": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "pipeline": {
+            "$ref": "#/components/schemas/PipelineDefinition"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationIssue"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PipelineRunSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_fire_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Fire At",
+            "description": "Next time a schedule trigger fires (ISO 8601, UTC)"
+          },
+          "open_alerts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Alerts"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "pipeline",
+          "warnings"
+        ],
+        "title": "PipelineResponse"
+      },
+      "PipelineRunResponse": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "pipeline_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Id"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "pid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pid"
+          },
+          "trigger": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Trigger"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled",
+              "interrupted"
+            ],
+            "title": "State"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "plan": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Plan"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationIssue"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "nodes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NodeRunState"
+            },
+            "type": "object",
+            "title": "Nodes"
+          },
+          "alerts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Alerts",
+            "description": "Ids of the alerts raised by the run"
+          },
+          "outputs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Outputs",
+            "description": "Files named by sink.result nodes"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "time": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time",
+            "description": "Duration in seconds"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "pipeline_id",
+          "version",
+          "name",
+          "pid",
+          "trigger",
+          "state",
+          "started_at",
+          "finished_at",
+          "plan",
+          "warnings",
+          "nodes",
+          "alerts",
+          "outputs",
+          "error",
+          "time"
+        ],
+        "title": "PipelineRunResponse"
+      },
+      "PipelineRunSummary": {
+        "properties": {
+          "pid": {
+            "type": "string",
+            "title": "Pid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled",
+              "interrupted"
+            ],
+            "title": "State"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
+          },
+          "submitted_at": {
+            "type": "string",
+            "title": "Submitted At"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "pid",
+          "state",
+          "trigger",
+          "submitted_at",
+          "started_at",
+          "finished_at",
+          "error"
+        ],
+        "title": "PipelineRunSummary"
+      },
+      "PipelineRunsResponse": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/PipelineRunSummary"
+            },
+            "type": "array",
+            "title": "Runs",
+            "description": "Newest first"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "total",
+          "runs"
+        ],
+        "title": "PipelineRunsResponse"
+      },
+      "PipelineSpec": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Whether the watchdog starts the pipeline on its triggers",
+            "default": true
+          },
+          "concurrency": {
+            "type": "string",
+            "enum": [
+              "skip",
+              "queue"
+            ],
+            "title": "Concurrency",
+            "description": "When a trigger fires while a run is active: skip it, or queue one run",
+            "default": "skip"
+          },
+          "max_parallel": {
+            "type": "integer",
+            "maximum": 32.0,
+            "minimum": 1.0,
+            "title": "Max Parallel",
+            "description": "Nodes executed concurrently (also bounded by the system)",
+            "default": 4
+          },
+          "triggers": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ScheduleTrigger"
+                },
+                {
+                  "$ref": "#/components/schemas/DataTrigger"
+                },
+                {
+                  "$ref": "#/components/schemas/PipelineTrigger"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "type",
+                "mapping": {
+                  "data": "#/components/schemas/DataTrigger",
+                  "pipeline": "#/components/schemas/PipelineTrigger",
+                  "schedule": "#/components/schemas/ScheduleTrigger"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Triggers"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/NodeSpec"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/EdgeSpec"
+            },
+            "type": "array",
+            "title": "Edges"
+          },
+          "ui": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Ui",
+            "description": "Opaque state of a visual editor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "PipelineSpec",
+        "description": "A pipeline definition, as created, updated or run."
+      },
+      "PipelineSummary": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "trigger_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Trigger Types"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PipelineRunSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_fire_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Fire At"
+          },
+          "open_alerts": {
+            "type": "integer",
+            "title": "Open Alerts"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "enabled",
+          "version",
+          "updated_at",
+          "trigger_types",
+          "last_run",
+          "next_fire_at",
+          "open_alerts"
+        ],
+        "title": "PipelineSummary"
+      },
+      "PipelineTrigger": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Id"
+          },
+          "type": {
+            "type": "string",
+            "const": "pipeline",
+            "title": "Type"
+          },
+          "pipeline_id": {
+            "type": "string",
+            "title": "Pipeline Id"
+          },
+          "on": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "failed",
+                "alerted"
+              ]
+            },
+            "type": "array",
+            "title": "On",
+            "description": "Run after the other pipeline completed, failed, or raised an alert"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "pipeline_id"
+        ],
+        "title": "PipelineTrigger"
+      },
+      "PipelineValidationResponse": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "valid": {
+            "type": "boolean",
+            "title": "Valid"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationIssue"
+            },
+            "type": "array",
+            "title": "Errors"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationIssue"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "plan": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Plan",
+            "description": "Node ids by stage; the nodes of a stage can run concurrently"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "valid",
+          "errors",
+          "warnings",
+          "plan"
+        ],
+        "title": "PipelineValidationResponse"
       },
       "ProcessModelConfig": {
         "properties": {
@@ -6840,6 +9923,42 @@
         ],
         "title": "RestartResponse"
       },
+      "RowFilter": {
+        "properties": {
+          "column": {
+            "type": "string",
+            "title": "Column"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "ne",
+              "gt",
+              "ge",
+              "lt",
+              "le",
+              "in",
+              "not_in",
+              "contains",
+              "is_null",
+              "not_null"
+            ],
+            "title": "Op",
+            "default": "eq"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "column"
+        ],
+        "title": "RowFilter",
+        "description": "A condition on one column of a table, e.g. ``{\"column\": \"is_bottleneck\", \"op\": \"eq\", \"value\": true}``."
+      },
       "RowsResponse": {
         "properties": {
           "code": {
@@ -6863,6 +9982,81 @@
         ],
         "title": "RowsResponse",
         "description": "A tabular result; the columns depend on the method and the request."
+      },
+      "RunRequest": {
+        "properties": {
+          "pipeline_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Id"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PipelineSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RunRequest",
+        "description": "A run of a stored pipeline (``pipeline_id``) or of a definition that is not stored (``spec``)."
+      },
+      "ScheduleTrigger": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Id"
+          },
+          "type": {
+            "type": "string",
+            "const": "schedule",
+            "title": "Type"
+          },
+          "cron": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cron",
+            "description": "Five-field cron expression, evaluated in UTC, e.g. '*/30 * * * *'"
+          },
+          "interval_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 10.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Seconds",
+            "description": "Alternative to cron: run every N seconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "type"
+        ],
+        "title": "ScheduleTrigger"
       },
       "SettingDescription": {
         "properties": {
@@ -7959,6 +11153,185 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "ValidationIssue": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "description": "Kind of problem, e.g. 'type_mismatch', 'cycle', 'invalid_param'"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Id"
+          },
+          "edge_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edge Index",
+            "description": "Index of the edge in the definition's edges"
+          },
+          "trigger_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger Id"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field",
+            "description": "Parameter or port concerned"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ValidationIssue"
+      },
+      "WatchdogStatusResponse": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "pipelines_watchdog_enabled"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running",
+            "description": "Whether the watchdog runs in this process (API processes only)"
+          },
+          "leader": {
+            "type": "boolean",
+            "title": "Leader",
+            "description": "Whether this process is the one that starts runs"
+          },
+          "leader_process": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leader Process"
+          },
+          "poll_seconds": {
+            "type": "integer",
+            "title": "Poll Seconds"
+          },
+          "queued": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Queued",
+            "description": "Pipelines with a queued run"
+          },
+          "triggers": {
+            "items": {
+              "$ref": "#/components/schemas/WatchdogTrigger"
+            },
+            "type": "array",
+            "title": "Triggers"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "enabled",
+          "running",
+          "leader",
+          "leader_process",
+          "poll_seconds",
+          "queued",
+          "triggers"
+        ],
+        "title": "WatchdogStatusResponse"
+      },
+      "WatchdogTrigger": {
+        "properties": {
+          "pipeline_id": {
+            "type": "string",
+            "title": "Pipeline Id"
+          },
+          "trigger_id": {
+            "type": "string",
+            "title": "Trigger Id"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "schedule",
+              "data",
+              "pipeline"
+            ],
+            "title": "Type"
+          },
+          "pipeline_enabled": {
+            "type": "boolean",
+            "title": "Pipeline Enabled"
+          },
+          "next_fire_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Fire At"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "pipeline_id",
+          "trigger_id",
+          "type",
+          "pipeline_enabled",
+          "next_fire_at"
+        ],
+        "title": "WatchdogTrigger"
       }
     }
   }

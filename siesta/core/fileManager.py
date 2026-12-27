@@ -11,6 +11,7 @@ Directory layout under the output directory (``output_dir``):
     scratch/<pid>/   Temporary files of a task. Removed when the task terminates.
     system/          Persistent overrides of the system configuration.
     logs/            Instrumentation logs.
+    pipelines/       Pipeline definitions, their state between runs, and alerts.
 
 Task records are stored in ``task_dir``, which defaults to ``<output_dir>/tasks``.
 
@@ -101,6 +102,7 @@ class FileManager:
         scratch_dir: The parent directory of the per-task temporary folders.
         system_dir: The directory holding the configuration overrides file.
         logs_dir: The directory holding instrumentation logs.
+        pipelines_dir: The directory holding pipeline definitions, state and alerts.
     """
 
     def __init__(self, output_dir: str | Path = "output", task_dir: str | Path | None = None):
@@ -110,6 +112,7 @@ class FileManager:
         self.scratch_dir = self.root / "scratch"
         self.system_dir = self.root / "system"
         self.logs_dir = self.root / "logs"
+        self.pipelines_dir = self.root / "pipelines"
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> "FileManager":
@@ -165,6 +168,12 @@ class FileManager:
         """Return the path of an instrumentation log file, creating the logs directory."""
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         return self.logs_dir / safe_name(name, "siesta.log")
+
+    def pipelines_folder(self, name: str) -> Path:
+        """Return a subdirectory of the pipelines directory (e.g. ``definitions``), creating it."""
+        folder = self.pipelines_dir / safe_name(name, "misc")
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
 
     def overrides_path(self, configured: str | None = None) -> Path:
         """Return the path of the configuration overrides file.

@@ -13,6 +13,7 @@ import time
 import uuid
 from typing import Any, Dict
 
+from siesta.core import events
 from siesta.core.logger import timed
 from siesta.core.sparkManager import get_spark_session
 from siesta.core.storageFactory import get_storage_manager
@@ -138,6 +139,10 @@ class IndexRun:
             self.storage.remove_pending_batch(self.metadata, batch["batch"])
             indexed.append(batch["batch"])
         release_spark_memory()
+        if indexed:
+            events.publish("log.indexed", {"storage_namespace": self.metadata.storage_namespace,
+                                           "log_name": self.metadata.log_name,
+                                           "event_count": self.metadata.event_count, "batches": indexed})
         return indexed
 
     # ------------------------------------------------------------------

@@ -169,9 +169,14 @@ class _ApiVersionHeader:
 
 
 def startup(siestaInstance: Siesta) -> None:
-    """Serve the routes of the started modules on the configured host and port."""
+    """Serve the routes of the started modules on the configured host and port.
+
+    The ``serve`` hook of every module is invoked first.
+    """
     config = get_system_config()
     app = create_app(config, siestaInstance.get_registered_routes())
+    for module in siestaInstance.module_instances.values():
+        module.serve()
     uvicorn.run(app, host=config["api"]["host"], port=config["api"]["port"])
 
 

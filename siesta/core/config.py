@@ -106,6 +106,18 @@ class SystemConfig(BaseModel):
     max_concurrent_tasks: int = setting(16, "Maximum number of API tasks executed concurrently; further tasks are queued", ge=1)
     enable_timing: bool = setting(True, "Whether the execution time of instrumented operations is logged")
 
+    # Pipelines and watchdog
+    pipelines_watchdog_enabled: bool = setting(
+        True, "Whether the watchdog starts pipelines on their schedule, data and pipeline triggers (API process only)")
+    pipeline_max_parallel_nodes: int = setting(
+        4, "Upper bound on the nodes of one pipeline run that execute concurrently", ge=1)
+    alert_history: int = setting(1000, "Number of pipeline alerts retained", ge=1)
+    watchdog_poll_seconds: int = setting(
+        30, "Interval at which the watchdog reads the metadata of logs with data triggers, to notice indexing "
+            "done by other Siesta processes", ge=1)
+    webhook_allowed_hosts: list[str] = setting(
+        [], "Hosts that pipeline webhooks may call; empty allows any host")
+
     # Service
     api: ApiConfig = setting(ApiConfig(), "Host and port of the REST API", "process")
     module_defaults: Dict[str, Dict[str, Any]] = setting(

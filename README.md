@@ -287,6 +287,109 @@ are still there when Siesta is started again. Only the latest `task_history` fin
 older ones are deleted together with their files. A task that was running when Siesta stopped is listed as `interrupted`; send its request
 again. Cancelling an indexing run undoes the file it was working on.
 
+### 7. Build pipelines and watch for changes
+
+A pipeline chains Siesta's methods. It is a graph of steps (nodes) taken from a fixed catalog:
+
+- a log source;
+- the queries, mining and analyses;
+- conditions, which raise alerts;
+- sinks: the run's result files, a webhook or a Kafka topic.
+
+Every method works on the stored log, as its endpoint does. The steps feed each other in three ways:
+
+- a result goes into a condition or a sink;
+- a result fills a parameter of a later step, such as the slowest pairs of `bottlenecks` becoming the
+  `activity_pairs` of `temporal_deviations`;
+- a step waits for another one (`"kind": "after"`).
+
+Steps that don't depend on each other run in parallel.
+
+Triggers start a pipeline without a request: a schedule, new events in a log (indexed through the API
+or by any other process), or another pipeline finishing. This pipeline mines the orders log, finds
+rare rules with the mined constraints, and tests the slowest transitions for temporal deviations. It
+posts an alert to a webhook when there are bottlenecks. It runs every hour, and when 100 new events
+have been indexed:
+
+```bash
+cat > watch.json <<'EOF'
+{
+  "name": "Orders watch",
+  "triggers": [
+    {"id": "hourly", "type": "schedule", "cron": "0 * * * *"},
+    {"id": "new_events", "type": "data", "log_name": "orders", "min_new_events": 100, "debounce_seconds": 60}
+  ],
+  "nodes": [
+    {"id": "src",  "operator": "source.log", "params": {"log_name": "orders"}},
+    {"id": "mine", "operator": "mining.run", "params": {"categories": ["ordered"]}},
+    {"id": "rare", "operator": "analyser.rare_rules", "params": {"support_threshold": 0.05}},
+    {"id": "bn",   "operator": "analyser.bottlenecks"},
+    {"id": "td",   "operator": "analyser.temporal_deviations",
+     "params": {"separating_key": "channel", "separating_groups": [["web"]]}},
+    {"id": "slow", "operator": "condition.threshold",
+     "params": {"metric": {"agg": "count", "where": [{"column": "is_bottleneck", "op": "eq", "value": true}]},
+                "op": ">=", "value": 1, "severity": "warning", "message": "{value} bottleneck(s) in orders"}},
+    {"id": "hook", "operator": "sink.webhook", "params": {"url": "https://example.org/hooks/siesta"}},
+    {"id": "keep", "operator": "sink.result", "params": {"name": "insights"}}
+  ],
+  "edges": [
+    {"from": "src.log", "to": "mine.log"}, {"from": "src.log", "to": "rare.log"},
+    {"from": "src.log", "to": "bn.log"},   {"from": "src.log", "to": "td.log"},
+    {"from": "mine.constraints", "to": "rare.constraints"},
+    {"from": "bn.table", "to": "td.param:activity_pairs",
+     "bind": {"as": "pairs", "columns": ["source", "target"], "order_by": "impact_score", "limit": 10}},
+    {"from": "bn.table", "to": "slow.input"}, {"from": "slow.alert", "to": "hook.input"},
+    {"from": "rare.table", "to": "keep.input"}, {"from": "td.table", "to": "keep.input"}
+  ]
+}
+EOF
+
+curl -X POST http://localhost:8000/pipelines/validate -H "Content-Type: application/json" -d @watch.json
+curl -X POST http://localhost:8000/pipelines/create   -H "Content-Type: application/json" -d @watch.json
+curl -X POST http://localhost:8000/pipelines/run      -H "Content-Type: application/json" -d '{"pipeline_id": "<id>"}'
+```
+
+`validate` reports each problem with the node, edge or trigger it concerns. Its `plan` groups the
+steps into stages; the steps of a stage run in parallel. Only sound pipelines are accepted, for
+example:
+
+- the graph has no cycles;
+- each input takes a result of the right type;
+- each method gets a log;
+- a bound parameter accepts the shape it gets;
+- `rare.constraints` comes from a mining step of the same log.
+
+`GET /pipelines/operators` describes every step: its inputs, outputs and parameters (as JSON Schema)
+and which parameters can be bound. A visual editor can be built on it; the `ui` field of nodes and
+pipelines is stored as given.
+
+| Endpoint | Purpose |
+|---|---|
+| `operators`, `validate` | the catalog of steps; check a definition without storing it |
+| `create`, `update`, `set_enabled`, `delete`, `list`, `inspect` | stored pipelines (`update` takes the `version` read, and refuses with 409 if the pipeline changed since) |
+| `run` | run a stored pipeline (`pipeline_id`) or a definition as is (`spec`), as one task |
+| `runs`, `run_status`, `output` | past runs; the state of each step, live; a step's output (`node`, `port`) |
+| `alerts`, `acknowledge_alert` | alerts raised by conditions |
+| `watchdog` | whether the watchdog runs, in which process, and when each trigger fires next |
+
+A few points:
+
+- **Mining stays incremental.** The `mining.run` step mines only the traces that changed since the
+  last mining. Rules steps fed with its `constraints` read the stored constraints instead of mining
+  the log again.
+- **Alerts and runs.** A condition alerts when it becomes true (`"notify": "on_change"`, the default)
+  or on every run (`"every_run"`). An open alert of the same step counts its `occurrences` instead of
+  being repeated. Nodes after a condition's `alert` or `pass` output are skipped when it doesn't
+  fire, and so are nodes after a failed node (`"on_error": "continue"` lets the other branches go
+  on).
+- **The watchdog** runs in one API process (never on the command line). A schedule doesn't make up
+  for runs missed while Siesta was stopped. `concurrency` (`skip` or `queue`) says what happens when
+  a trigger fires while the pipeline still runs.
+- **Settings:** `pipelines_watchdog_enabled`, `pipeline_max_parallel_nodes`, `alert_history`,
+  `watchdog_poll_seconds` and `webhook_allowed_hosts`. All of them can be changed while Siesta runs.
+
+On the command line, `python main.py pipelines --pipeline_config watch.json` runs a definition once.
+
 ## How requests work
 
 Index a log once. Every other request names that log and reads its stored tables, not the
@@ -386,6 +489,7 @@ Each **request** has its own configuration, as in the examples above. The most u
 | mining | `categories` | `["*"]` | `positional`, `existential`, `ordered`, `unordered`, `negation` |
 | mining | `support_threshold`, `confidence_threshold` | `0.0` | keep only constraints at or above these values (0 to 1) |
 | analyser | `grouping_key` | trace ID | analyse by an attribute instead of by trace (loops, durations, bottlenecks) |
+| analyser | `min_timestamp` | – | analyse only events from this ISO 8601 time on (without an offset, in Spark's time zone, local by default); supports are shares of the traces left |
 
 Swagger (`/docs`) and the
 [configuration reference](https://siesta-tool.github.io/configuration/) list every key.
@@ -540,7 +644,7 @@ siesta/
   api/                turns module routes into FastAPI endpoints; the API contract (contract.py, openapi.py)
   core/               configuration, system/file/task managers, Spark session, module discovery, interfaces
   model/              event, table and constraint schemas
-  modules/            index, query, mine, analyser, generate, manager, tasks, system
+  modules/            index, query, mine, analyser, generate, pipelines, manager, tasks, system
                       each: main.py (routes, command line), config.py (request models),
                       runner.py (what a run does), and the algorithms
   storage/S3/         storage backend

@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-API_VERSION = "1.1.0"
+API_VERSION = "1.2.0"
 
 # Headers set by the API.
 PID_HEADER = "X-Siesta-PID"                  # Pid of the task executing a request.
@@ -374,3 +374,210 @@ class AttributeDeviationsResponse(Body):
     log_name: str
     total_deviations: int
     deviations: List[Dict[str, Any]]
+
+
+# ----------------------------------------------------------------------
+# Pipelines
+# ----------------------------------------------------------------------
+
+NodeState = Literal["pending", "running", "completed", "failed", "skipped", "cancelled"]
+RunState = Literal["queued", "running", "completed", "failed", "cancelled", "interrupted"]
+
+
+class OperatorPort(Body):
+    name: str
+    types: List[str] = Field(description="Port types the port produces (outputs: one) or accepts (inputs)")
+    required: bool
+    multiple: bool = Field(description="Whether several edges may end at this input")
+    columns: List[str] = Field(description="Known columns of a table output, for bindings; may be empty")
+    description: str
+
+
+class OperatorDescription(Body):
+    id: str = Field(description="Operator id used in a node, e.g. 'analyser.bottlenecks'")
+    category: Literal["source", "query", "mining", "analyser", "condition", "sink"]
+    title: str
+    description: str
+    inputs: List[OperatorPort]
+    outputs: List[OperatorPort]
+    params_schema: Dict[str, Any] = Field(description="JSON schema of the node's params")
+    bindable: Dict[str, List[str]] = Field(description="Parameters that a binding edge may set, with the accepted shapes")
+
+
+class OperatorsResponse(Body):
+    code: int
+    port_types: List[str]
+    binding_shapes: Dict[str, List[str]] = Field(description="Binding shapes each port type can produce")
+    operators: List[OperatorDescription]
+    pipeline_schema: Dict[str, Any] = Field(description="JSON schema of a pipeline definition (nodes, edges, triggers)")
+
+
+class ValidationIssue(Body):
+    code: str = Field(description="Kind of problem, e.g. 'type_mismatch', 'cycle', 'invalid_param'")
+    message: str
+    node_id: str | None = None
+    edge_index: int | None = Field(None, description="Index of the edge in the definition's edges")
+    trigger_id: str | None = None
+    field: str | None = Field(None, description="Parameter or port concerned")
+
+
+class PipelineValidationResponse(Body):
+    code: int
+    valid: bool
+    errors: List[ValidationIssue]
+    warnings: List[ValidationIssue]
+    plan: List[List[str]] = Field(description="Node ids by stage; the nodes of a stage can run concurrently")
+
+
+class PipelineDefinition(Body):
+    id: str
+    version: int = Field(description="Incremented on every change; pass it to /pipelines/update")
+    name: str
+    description: str
+    enabled: bool
+    concurrency: Literal["skip", "queue"]
+    max_parallel: int
+    triggers: List[Dict[str, Any]]
+    nodes: List[Dict[str, Any]]
+    edges: List[Dict[str, Any]]
+    ui: Dict[str, Any]
+    created_at: str
+    updated_at: str
+
+
+class PipelineRunSummary(Body):
+    pid: str
+    state: TaskState
+    trigger: Dict[str, Any] | None
+    submitted_at: str
+    started_at: str | None
+    finished_at: str | None
+    error: str | None
+
+
+class PipelineResponse(Body):
+    code: int
+    pipeline: PipelineDefinition
+    warnings: List[ValidationIssue]
+    last_run: PipelineRunSummary | None = None
+    next_fire_at: str | None = Field(None, description="Next time a schedule trigger fires (ISO 8601, UTC)")
+    open_alerts: int | None = None
+
+
+class PipelineSummary(Body):
+    id: str
+    name: str
+    description: str
+    enabled: bool
+    version: int
+    updated_at: str
+    trigger_types: List[str]
+    last_run: PipelineRunSummary | None
+    next_fire_at: str | None
+    open_alerts: int
+
+
+class PipelineListResponse(Body):
+    code: int
+    total: int
+    pipelines: List[PipelineSummary]
+
+
+class DeletePipelineResponse(Message):
+    pipeline_id: str
+
+
+class NodeRunState(Body):
+    operator: str
+    label: str | None = None
+    state: NodeState
+    started_at: str | None = None
+    finished_at: str | None = None
+    duration: float | None = Field(None, description="Seconds")
+    error: str | None = None
+    reason: str | None = Field(None, description="Why the node was skipped")
+    bindings: Dict[str, Any] | None = Field(None, description="Values set by bindings (previews of long lists)")
+    outputs: Dict[str, Any] | None = Field(None, description="Summary of each output: counts and a preview")
+    files: Dict[str, List[Dict[str, Any]]] | None = Field(None, description="Stored files of each output")
+    summary: Dict[str, Any] | None = Field(None, description="Details of the execution, e.g. a webhook's status")
+
+
+class PipelineRunResponse(Body):
+    code: int
+    pipeline_id: str | None
+    version: int | None
+    name: str
+    pid: str | None
+    trigger: Dict[str, Any]
+    state: RunState
+    started_at: str | None
+    finished_at: str | None
+    plan: List[List[str]]
+    warnings: List[ValidationIssue]
+    nodes: Dict[str, NodeRunState]
+    alerts: List[str] = Field(description="Ids of the alerts raised by the run")
+    outputs: List[Dict[str, Any]] = Field(description="Files named by sink.result nodes")
+    error: str | None
+    time: float | None = Field(description="Duration in seconds")
+
+
+class PipelineRunsResponse(Body):
+    code: int
+    total: int
+    runs: List[PipelineRunSummary] = Field(description="Newest first")
+
+
+class PipelineOutputResponse(Body):
+    code: int
+    pid: str
+    node: str
+    port: str
+    type: str
+    data: Any = Field(description="Rows of a table, or the content of a JSON result")
+
+
+class PipelineAlert(Body):
+    alert_id: str
+    pipeline_id: str | None
+    pipeline_name: str
+    node_id: str
+    pid: str | None = Field(description="Run that raised the alert last")
+    state: Literal["open", "acknowledged"]
+    severity: Literal["info", "warning", "critical"]
+    message: str
+    value: Any
+    threshold: Any
+    details: Dict[str, Any]
+    fired_at: str
+    last_fired_at: str
+    occurrences: int = Field(description="Runs that raised the alert while it was open")
+    acknowledged_at: str | None
+
+
+class AlertsResponse(Body):
+    code: int
+    total: int
+    alerts: List[PipelineAlert] = Field(description="Most recently fired first")
+
+
+class AlertResponse(PipelineAlert):
+    code: int
+
+
+class WatchdogTrigger(Body):
+    pipeline_id: str
+    trigger_id: str
+    type: Literal["schedule", "data", "pipeline"]
+    pipeline_enabled: bool
+    next_fire_at: str | None
+
+
+class WatchdogStatusResponse(Body):
+    code: int
+    enabled: bool = Field(description="pipelines_watchdog_enabled")
+    running: bool = Field(description="Whether the watchdog runs in this process (API processes only)")
+    leader: bool = Field(description="Whether this process is the one that starts runs")
+    leader_process: Dict[str, Any] | None
+    poll_seconds: int
+    queued: List[str] = Field(description="Pipelines with a queued run")
+    triggers: List[WatchdogTrigger]

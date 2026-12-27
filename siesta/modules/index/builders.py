@@ -9,6 +9,7 @@ import threading
 import time
 
 from pyspark.sql import DataFrame, functions as F
+from siesta.core import events
 from siesta.core.fileManager import get_file_manager
 from siesta.core.sparkManager import get_spark_session
 from siesta.core.storageFactory import get_storage_manager
@@ -436,6 +437,9 @@ def build_last_checked_index_and_count_streamed(index_config: Dict, metadata: Me
         storage.write_metadata_table(metadata)
 
         storage.end_indexing_step(metadata, PAIRS_STEP, batch_id)
+        events.publish("log.indexed", {"storage_namespace": metadata.storage_namespace,
+                                       "log_name": metadata.log_name, "event_count": metadata.event_count,
+                                       "batches": [f"stream:{batch_id}"]})
 
         # Time-to-queryable instrumentation; a no-op unless ttq_logging is set.
         _log_ttq_batch(index_config, micro_batch_df, batch_id, commit_time)

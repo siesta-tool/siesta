@@ -1,14 +1,17 @@
 """
 Execution of analyser methods.
 
-``AnalysisRun`` holds the state of a single analysis request: it reads the events of the log,
-invokes the analysis algorithm, writes the result through the file manager, and returns either
-the data or a file, depending on the request.
+``AnalysisRun`` holds the state of a single analysis request. ``compute`` reads the events of the
+log and invokes the analysis algorithm, returning the result as data (an ``AnalysisResult``);
+``present`` writes it through the file manager and returns either the data or a file, depending
+on the request. ``run`` does both. Pipelines (``siesta.modules.pipelines``) use ``compute`` alone.
 """
 import datetime
 import logging
+import zoneinfo
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, List
 
 from pyspark.sql import DataFrame, functions as F
 
@@ -29,16 +32,79 @@ from siesta.modules.mine.ordered import discover_ordered
 logger = logging.getLogger(__name__)
 
 
-def parse_min_timestamp(iso_str: str | None) -> int | None:
-    """Convert an ISO 8601 datetime string to epoch milliseconds.
+def parse_min_timestamp(iso_str: str | None) -> float | None:
+    """Convert an ISO 8601 datetime string to epoch seconds, the unit of ``start_timestamp``.
+
+    Milliseconds are kept as the fraction. A datetime without an offset is in the time zone of the
+    Spark session, as the indexer reads timestamps without an offset in it.
 
     Returns:
-        The timestamp in milliseconds, or ``None`` if ``iso_str`` is ``None``.
+        The timestamp in seconds, or ``None`` if ``iso_str`` is ``None``.
     """
     if iso_str is None:
         return None
     parsed = datetime.datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
-    return int(parsed.timestamp() * 1000)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_session_time_zone())
+    return parsed.timestamp()
+
+
+def _session_time_zone() -> datetime.tzinfo | None:
+    """The time zone of the Spark session, or ``None`` (local time) if Python does not know it."""
+    from siesta.core.sparkManager import get_spark_session
+    name = get_spark_session().conf.get("spark.sql.session.timeZone", None)
+    try:
+        return zoneinfo.ZoneInfo(name) if name else None
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        return None
+
+
+# ----------------------------------------------------------------------
+# Results of the analysis methods, as data
+# ----------------------------------------------------------------------
+
+@dataclass
+class TableResult:
+    """A tabular result: a pandas DataFrame or a list of row dictionaries, or a CSV file
+    already written to ``path``."""
+    rows: Any = None
+    path: Path | None = None
+
+
+@dataclass
+class JsonResult:
+    """A structured result. ``body`` is the response body for the API; ``file_body`` the
+    content written to file on the command line (defaults to ``body``)."""
+    body: Dict[str, Any]
+    file_body: Any = None
+    suffix: str = ""
+
+
+@dataclass
+class RulesResult:
+    """Discovered rules, as a list of dictionaries."""
+    rules: List[Dict[str, Any]]
+
+
+@dataclass
+class DeviationsResult:
+    """Attribute deviation records and the steps that produced them."""
+    records: List[Dict[str, Any]]
+    active_steps: Any
+    log_name: str
+
+
+@dataclass
+class ModelResult:
+    """A discovered process model: its native file, PNG rendering and HTML visualisation."""
+    model: Path
+    png: Path | None
+    html: Path | None
+    algo: str
+    extras: Dict[str, Any] = field(default_factory=dict)
+
+
+AnalysisResult = TableResult | JsonResult | RulesResult | DeviationsResult | ModelResult
 
 
 class AnalysisRun:
@@ -52,24 +118,44 @@ class AnalysisRun:
         config: The merged configuration of the method (see ``SiestaModule.merge_config``).
         api: ``True`` for an API request, which receives the data or a file response;
             ``False`` for a command-line run, which receives the path of the result file.
+        use_stored_constraints: Whether the methods that need the ordered constraints of the
+            log (``rare_rules``, ``targeted_rules`` and ``attribute_deviations`` with
+            ``on_rare``) read the stored constraints, kept up to date incrementally by the
+            mining module, instead of discovering them again from all events.
+        target_traces: A DataFrame with a ``trace_id`` column. If given, it defines the target
+            group of the comparative methods (label 1) instead of ``separating_key`` and
+            ``separating_groups``.
     """
 
-    def __init__(self, module: SiestaModule, config: Dict[str, Any], api: bool):
+    def __init__(self, module: SiestaModule, config: Dict[str, Any], api: bool,
+                 use_stored_constraints: bool = False, target_traces: DataFrame | None = None):
         self.config = config
         self.api = api
         self.storage = module.storage
         self.files = module.files
         self.metadata = module.load_metadata(config)
         self.name = module.result_name(config, "analyser_results")
+        self.use_stored_constraints = use_stored_constraints
+        self.target_traces = target_traces
         self._cached: list[DataFrame] = []
+        self._events_cache: Dict[bool, DataFrame] = {}
+        self._trace_count: int | None = None
 
     def run(self, method: str) -> Any:
-        """Execute an analysis method by name (e.g. ``directly_follows``).
+        """Execute an analysis method by name (e.g. ``directly_follows``) and present its result.
 
         Raises:
             ValueError: If the method does not exist.
         """
-        handler: Callable[[], Any] | None = getattr(self, f"_{method}", None)
+        return self.present(self.compute(method))
+
+    def compute(self, method: str) -> AnalysisResult:
+        """Execute an analysis method by name and return its result as data.
+
+        Raises:
+            ValueError: If the method does not exist.
+        """
+        handler: Callable[[], AnalysisResult] | None = getattr(self, f"_{method}", None)
         if handler is None:
             raise ValueError(f"Unknown analyser method: '{method}'")
         logger.info(f"Running {method} on log '{self.metadata.log_name}'.")
@@ -78,6 +164,23 @@ class AnalysisRun:
         finally:
             for df in self._cached:
                 df.unpersist()
+            self._cached.clear()
+            self._events_cache.clear()
+
+    def present(self, result: AnalysisResult) -> Any:
+        """Return a result in the form the caller expects (see ``_table``, ``_json`` and ``_file``)."""
+        match result:
+            case TableResult():
+                return self._table(result)
+            case JsonResult():
+                return self._json(result.body, result.file_body, result.suffix)
+            case RulesResult():
+                return self._rules(result.rules)
+            case DeviationsResult():
+                return self._present_deviations(result)
+            case ModelResult():
+                return self._present_model(result)
+        raise TypeError(f"Unknown analysis result: {type(result).__name__}")
 
     # ------------------------------------------------------------------
     # Common steps
@@ -89,13 +192,30 @@ class AnalysisRun:
         Args:
             dedup: Whether to remove events with identical trace, activity and timestamp.
         """
+        if dedup in self._events_cache:
+            return self._events_cache[dedup]
         events_df = self.storage.read_sequence_table(self.metadata)
         if dedup:
             events_df = events_df.dropDuplicates(["trace_id", "activity", "start_timestamp"])
         min_ts = parse_min_timestamp(self.config.get("min_timestamp"))
         if min_ts is not None:
             events_df = events_df.filter(F.col("start_timestamp") >= min_ts)
-        return self._cache(events_df)
+        self._events_cache[dedup] = self._cache(events_df)
+        return self._events_cache[dedup]
+
+    @property
+    def trace_count(self) -> int:
+        """The number of traces the method analyses, the denominator of trace supports.
+
+        It is the trace count of the log, unless ``min_timestamp`` excludes events; then it is
+        the number of traces that still have events.
+        """
+        if self._trace_count is None:
+            if parse_min_timestamp(self.config.get("min_timestamp")) is None:
+                self._trace_count = self.metadata.trace_count
+            else:
+                self._trace_count = self._events().select("trace_id").distinct().count()
+        return self._trace_count
 
     def _cache(self, df: DataFrame) -> DataFrame:
         """Cache a DataFrame and register it for release at the end of the run."""
@@ -103,30 +223,40 @@ class AnalysisRun:
         return df
 
     def _trace_labels(self, events_df: DataFrame) -> DataFrame:
-        """Label each trace with its group, as defined by ``separating_key`` and ``separating_groups``."""
+        """Label each trace with its group (1 for the target group, 0 otherwise).
+
+        The target group is ``target_traces`` if given, otherwise as defined by
+        ``separating_key`` and ``separating_groups``.
+        """
+        if self.target_traces is not None:
+            targets = self.target_traces.select("trace_id").distinct().withColumn("_target", F.lit(1))
+            return (events_df.select("trace_id").distinct()
+                    .join(F.broadcast(targets), on="trace_id", how="left")
+                    .select("trace_id", F.coalesce(F.col("_target"), F.lit(0)).alias("label")))
         return resolve_trace_labels(events_df, self.config["separating_key"], self.config["separating_groups"])
 
     def _discover_ordered(self, events_df: DataFrame) -> DataFrame:
-        """Discover the ordered constraints of the log.
+        """Return the ordered constraints of the log, one row per constraint and trace.
 
-        The discovery also updates the stored constraints of the log, which the mining module
-        modifies as well; the log lock serialises the two.
+        With ``use_stored_constraints``, the stored constraints are read; they are maintained
+        incrementally by the mining module. Otherwise they are discovered from ``events_df``,
+        which also updates the stored constraints of the log, which the mining module modifies
+        as well; the log lock serialises the two.
         """
+        if self.use_stored_constraints:
+            return self.storage.read_ordered_constraints(self.metadata)
         with log_lock(self.metadata.storage_namespace, self.metadata.log_name):
             return discover_ordered(events_df, self.metadata)
 
-    def _table(self, result: Any, name: str | None = None) -> Any:
-        """Write a tabular result to CSV and return it in the form the caller expects.
-
-        Args:
-            result: A pandas DataFrame or an iterable of row dictionaries.
-            name: The file name; defaults to the result name of the run.
+    def _table(self, result: TableResult) -> Any:
+        """Write a tabular result to CSV, unless already written, and return it in the form the
+        caller expects.
 
         Returns:
             For the command line, the file path. For the API, a CSV file response if
             ``return_csv`` is set, otherwise the rows as ``{"code": 200, "data": [...]}``.
         """
-        path = self.files.write_csv(result, name or self.name)
+        path = result.path or self.files.write_csv(result.rows, self.name)
         logger.info(f"Completed. Results written to {path}.")
         if not self.api:
             return path
@@ -159,10 +289,10 @@ class AnalysisRun:
     # Core analysis
     # ------------------------------------------------------------------
 
-    def _directly_follows(self) -> Any:
+    def _directly_follows(self) -> TableResult:
         result_df = compute_directly_follows(
             events_df=self._events(),
-            trace_count=self.metadata.trace_count,
+            trace_count=self.trace_count,
             end_time=self.config["end_time"],
             support_threshold=self.config["support_threshold"],
             filter_out=self.config["filter_out"],
@@ -171,9 +301,9 @@ class AnalysisRun:
         result_pd = result_df.toPandas()
         if self.config["include_traces"] and "trace_ids" in result_pd.columns:
             result_pd["trace_ids"] = result_pd["trace_ids"].apply(lambda x: ",".join(sorted(x)) if x else "")
-        return self._table(result_pd)
+        return TableResult(result_pd)
 
-    def _loop_detection(self) -> Any:
+    def _loop_detection(self) -> JsonResult:
         result = compute_loop_detection(
             events_df=self._events(),
             grouping_key=self.config["grouping_key"],
@@ -192,9 +322,9 @@ class AnalysisRun:
             f"{len(result['non_self_loops'])} non-self-loop type(s), and "
             f"{len(result['repeated_patterns'])} repeated-pattern type(s)."
         )
-        return self._json({"code": 200, **result}, file_body=result)
+        return JsonResult({"code": 200, **result}, file_body=result)
 
-    def _durations(self) -> Any:
+    def _durations(self) -> TableResult:
         events_df = self._events()
         common = dict(events_df=events_df, end_time=self.config["end_time"],
                       grouping_key=self.config["grouping_key"], grouping_value=self.config["grouping_value"])
@@ -202,11 +332,11 @@ class AnalysisRun:
             result_df = compute_group_durations(**common)
         else:
             result_df = compute_activity_durations(**common, per_group=self.config["per_group"])
-        return self._table(result_df.toPandas())
+        return TableResult(result_df.toPandas())
 
-    def _attribute_deviations(self) -> Any:
+    def _attribute_deviations(self) -> DeviationsResult:
         events_df = self._events()
-        total_traces = self.metadata.trace_count
+        total_traces = self.trace_count
         if self.config["on_rare"] is not None:
             events_df, total_traces = self._rare_traces(events_df, float(self.config["on_rare"]))
 
@@ -224,22 +354,28 @@ class AnalysisRun:
             filter_out=self.config["filter_out"],
         )
         logger.info(f"Completed. {len(records)} deviation records found.")
+        return DeviationsResult(records, active_steps, self.config["log_name"])
 
-        log_name = self.config["log_name"]
+    @staticmethod
+    def deviation_rows(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Flatten deviation records into CSV rows, one ``score_<step>`` column per step."""
+        step_keys = sorted({key for rec in records for key in rec.get("scores", {})})
+        return [{
+            **{k: v for k, v in rec.items() if k not in ("flagged_by", "scores")},
+            "flagged_by": "|".join(rec.get("flagged_by", [])),
+            **{f"score_{key}": rec["scores"].get(key, "") for key in step_keys},
+        } for rec in records]
+
+    def _present_deviations(self, result: DeviationsResult) -> Any:
+        records = result.records
         name = f"{self.name}_deviations"
         match self.config["output_format"]:
             case "csv":
-                step_keys = sorted({key for rec in records for key in rec.get("scores", {})})
-                rows = [{
-                    **{k: v for k, v in rec.items() if k not in ("flagged_by", "scores")},
-                    "flagged_by": "|".join(rec.get("flagged_by", [])),
-                    **{f"score_{key}": rec["scores"].get(key, "") for key in step_keys},
-                } for rec in records]
-                return self._file(self.files.write_csv(rows, name), "text/csv")
+                return self._file(self.files.write_csv(self.deviation_rows(records), name), "text/csv")
             case "html":
-                return self._file(self.files.write_text(render_html(records, log_name, active_steps), name, ".html"), "text/html")
+                return self._file(self.files.write_text(render_html(records, result.log_name, result.active_steps), name, ".html"), "text/html")
             case _:
-                return self._json({"code": 200, "log_name": log_name, "total_deviations": len(records),
+                return self._json({"code": 200, "log_name": result.log_name, "total_deviations": len(records),
                                    "deviations": records}, suffix="_deviations")
 
     def _rare_traces(self, events_df: DataFrame, threshold: float) -> tuple[DataFrame, int]:
@@ -265,7 +401,7 @@ class AnalysisRun:
         high_constraint_count = high_supported.count()
         if high_constraint_count == 0:
             logger.info("on_rare set: no high-support ordered constraints found; running deviations on all traces.")
-            return events_df, self.metadata.trace_count
+            return events_df, self.trace_count
 
         satisfied_counts = (
             ordered_constraints
@@ -291,7 +427,7 @@ class AnalysisRun:
     # Comparison
     # ------------------------------------------------------------------
 
-    def _ngrams(self) -> Any:
+    def _ngrams(self) -> TableResult:
         events_df = self._events(dedup=True)
         params = self.config["method_params"]
         results = discover_ngrams(events=events_df, trace_labels=self._trace_labels(events_df), n=params.get("n", 2))
@@ -299,20 +435,19 @@ class AnalysisRun:
         save_ngram_results(results, str(path), fmt="csv")
         if params.get("vis", False):
             self.files.write_text(create_network(str(path)), self.name, ".html")
-        logger.info(f"Completed. Results written to {path}.")
-        return {"code": 200, "data": self.files.read_csv(path)} if self.api else path
+        return TableResult(path=path)
 
-    def _rare_rules(self) -> Any:
+    def _rare_rules(self) -> RulesResult:
         events_df = self._events(dedup=True)
         result_list = discover_rare_rules(
             ordered_constraints_df=self._discover_ordered(events_df),
             trace_labels=self._trace_labels(events_df),
-            trace_count=self.metadata.trace_count,
+            trace_count=self.trace_count,
             support_pct=self.config["support_threshold"],
         )
-        return self._rules(result_list)
+        return RulesResult(result_list)
 
-    def _targeted_rules(self) -> Any:
+    def _targeted_rules(self) -> RulesResult:
         events_df = self._events(dedup=True)
         params = self.config["method_params"]
         result_list = discover_targeted_rules(
@@ -322,7 +457,7 @@ class AnalysisRun:
             support_threshold=self.config["support_threshold"],
             filtering_support=params.get("filtering_support", 1),
         )
-        return self._rules(result_list)
+        return RulesResult(result_list)
 
     def _rules(self, result_list: list) -> Any:
         """Return discovered rules as data for the API, or as a JSON file for the command line."""
@@ -337,20 +472,18 @@ class AnalysisRun:
     # Process model discovery
     # ------------------------------------------------------------------
 
-    def _dfg_model(self) -> Any:
+    def _dfg_model(self) -> ModelResult:
         return self._process_model("dfg")
 
-    def _bpmn(self) -> Any:
+    def _bpmn(self) -> ModelResult:
         return self._process_model("bpmn")
 
-    def _petri_net(self) -> Any:
+    def _petri_net(self) -> ModelResult:
         return self._process_model("petri_net")
 
-    def _process_model(self, algo: str) -> Any:
-        """Discover a process model and return the artefact selected by ``output_format``.
-
-        The model file, its PNG rendering and its HTML visualisation are all stored with the
-        task; the command line receives the path of the model file.
+    def _process_model(self, algo: str) -> ModelResult:
+        """Discover a process model and store the model file, its PNG rendering and its HTML
+        visualisation with the task.
 
         Args:
             algo: The discovery algorithm: ``dfg``, ``bpmn`` or ``petri_net``.
@@ -363,23 +496,28 @@ class AnalysisRun:
         png_out = self.files.copy_in(png_path, self.name, ".png")
         html_out = self.files.copy_in(html_path, self.name, ".html")
         logger.info(f"{algo} model -> {model_out}  PNG -> {png_out}  HTML -> {html_out}")
+        return ModelResult(model_out, png_out, html_out, algo)
+
+    def _present_model(self, result: ModelResult) -> Any:
+        """Return the artefact selected by ``output_format``; the command line receives the
+        path of the model file."""
         if not self.api:
-            return model_out
+            return result.model
         output_format = self.config["output_format"]
-        if output_format == "png" and png_out:
-            return self.files.file_response(png_out, "image/png")
-        if output_format == "html" and html_out:
-            return self.files.file_response(html_out, "text/html")
-        return self.files.file_response(model_out, "application/octet-stream")
+        if output_format == "png" and result.png:
+            return self.files.file_response(result.png, "image/png")
+        if output_format == "html" and result.html:
+            return self.files.file_response(result.html, "text/html")
+        return self.files.file_response(result.model, "application/octet-stream")
 
     # ------------------------------------------------------------------
     # Bottlenecks and temporal deviations
     # ------------------------------------------------------------------
 
-    def _bottlenecks(self) -> Any:
+    def _bottlenecks(self) -> TableResult:
         result_df = compute_bottlenecks(
             events_df=self._events(),
-            trace_count=self.metadata.trace_count,
+            trace_count=self.trace_count,
             end_time=self.config["end_time"],
             grouping_key=self.config["grouping_key"],
             grouping_value=self.config["grouping_value"],
@@ -389,17 +527,17 @@ class AnalysisRun:
             sigma_multiplier=self.config["sigma_multiplier"],
             order_by=self.config["order_by"],
         )
-        return self._table(result_df.toPandas())
+        return TableResult(result_df.toPandas())
 
-    def _temporal_deviations(self) -> Any:
+    def _temporal_deviations(self) -> TableResult:
         events_df = self._events()
         result_df = compute_temporal_deviations(
             events_df=events_df,
             trace_labels=self._trace_labels(events_df),
-            trace_count=self.metadata.trace_count,
+            trace_count=self.trace_count,
             activity_pairs=self.config["activity_pairs"],
             max_auto_pairs=self.config["max_auto_pairs"],
             min_group_size=self.config["min_group_size"],
             top_k_per_pair=self.config["top_k_per_pair"],
         )
-        return self._table(result_df.toPandas())
+        return TableResult(result_df.toPandas())

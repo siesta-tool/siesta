@@ -499,6 +499,23 @@ def current_task() -> Task | None:
     return getattr(_current, "task", None)
 
 
+@contextmanager
+def bound_to(task: Task | None) -> Iterator[None]:
+    """Execute the block as part of ``task``, typically in a worker thread started by the task.
+
+    Within the block, ``current_task`` returns ``task``, so that ``check_cancelled`` and
+    ``waiting_for`` behave as in the task's own thread. Spark jobs are assigned to the task's job
+    group if the thread is a ``pyspark.InheritableThread`` started from the task's thread, or if
+    the job group is set explicitly.
+    """
+    previous = current_task()
+    _current.task = task
+    try:
+        yield
+    finally:
+        _current.task = previous
+
+
 def check_cancelled() -> None:
     """Raise ``TaskCancelled`` if cancellation of the current task has been requested.
 
