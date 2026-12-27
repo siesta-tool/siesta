@@ -70,6 +70,10 @@ cp .env.example .env   # ports, passwords, Spark sizing
 docker compose up -d
 ```
 
+Besides the API, it runs the web UI ([siesta-ui](https://github.com/siesta-tool/siesta-ui)) on
+<http://localhost:3000>. The UI's server calls the API over the compose network, so it needs
+`SIESTA_API_PORT` set (as in `.env.example`) but no `SIESTA_CORS_ORIGINS`.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -90,6 +94,7 @@ docker compose up -d
 | `SPARK_DRIVER_PORT` / `SPARK_BLOCKMANAGER_PORT` | unset (random) | Fixed driver ports, so they can be published. |
 | `SIESTA_CONFIG_OVERRIDE` | unset | Path to a mounted JSON file merged into the Siesta system config (e.g. `s3_region`, `kafka_bootstrap_servers`). `s3_access_key`, `s3_secret_key`, `api` and `spark_master` are managed by the container and ignored. |
 | `SIESTA_CORS_ORIGINS` | unset | Browser origins allowed to call the API from another origin, comma-separated, e.g. `http://localhost:5173` for siesta-ui; `*` allows any. Unset, browsers on other origins are refused. |
+| `SIESTA_UI_PORT` / `SIESTA_UI_IMAGE` | `3000` / `balaktsis/siesta-ui:latest` | Host port and image of the web UI service in `docker-compose.yml`. |
 | `SIESTA_ADMIN_TOKEN` | unset | When set, changing the configuration through `/system/update` needs it in the `X-Siesta-Admin-Token` header. The keys managed by the container are locked there too. Changes are kept in `/data/output/system/overrides.json`. |
 
 Rough memory need with the defaults: about 5 GB in local mode (4g driver + ~1g other); with

@@ -64,6 +64,9 @@ cd siesta
 docker compose up -d siesta-api
 ```
 
+To add the web UI ([siesta-ui](https://github.com/siesta-tool/siesta-ui)) on
+<http://localhost:3000>, start its service too: `docker compose up -d siesta-ui`.
+
 ### Check that it is running
 
 Startup takes about a minute. Then this returns `"status":"ok"`:

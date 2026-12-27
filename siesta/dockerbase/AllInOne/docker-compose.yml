@@ -1,6 +1,6 @@
 # Siesta all-in-one (balaktsis/siesta), single host.
 #   cp .env.example .env   # edit ports, passwords, Spark sizing
-#   docker compose up -d
+#   docker compose up -d     # the API on :8000, the web UI (siesta-ui) on http://localhost:3000
 #
 # Only services whose SIESTA_*_PORT is set listen outside the container. For each
 # one you set, add a matching "<port>:<port>" mapping below, or use
@@ -48,6 +48,20 @@ services:
       SPARK_BLOCKMANAGER_PORT: ${SPARK_BLOCKMANAGER_PORT:-}
     volumes:
       - siesta-data:/data
+
+  # The web UI (github.com/siesta-tool/siesta-ui). Its server calls the API on the compose
+  # network, which works only while SIESTA_API_PORT is set (the API is otherwise internal to
+  # its container).
+  siesta-ui:
+    image: ${SIESTA_UI_IMAGE:-balaktsis/siesta-ui:latest}
+    container_name: siesta-ui
+    restart: unless-stopped
+    ports:
+      - "${SIESTA_UI_PORT:-3000}:3000"
+    environment:
+      SIESTA_API_URL: http://siesta:${SIESTA_API_PORT:-8000}
+    depends_on:
+      - siesta
 
 volumes:
   siesta-data: {}
