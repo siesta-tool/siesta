@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Siesta Framework API",
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "paths": {
     "/analyser/directly_follows": {
@@ -1799,6 +1799,380 @@
                     }
                   ],
                   "title": "Response 200 Querying Exploration"
+                }
+              }
+            },
+            "headers": {
+              "X-Siesta-PID": {
+                "description": "Pid of the task executing this request (see `/tasks`)",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "With `Prefer: respond-async`: the task was accepted. Its result, with the actual status and media type, is served by the `Location` (`/tasks/retrieve`; add `wait=true` to wait for it).",
+            "headers": {
+              "X-Siesta-PID": {
+                "description": "Pid of the task executing this request (see `/tasks`)",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "URL of the result",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskAcceptedResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/generation/run": {
+      "post": {
+        "tags": [
+          "generation"
+        ],
+        "summary": "Api Run",
+        "description": "Generate a synthetic event log and store it as an uploaded file of a new log.\n\n**Two modes**, give exactly one:\n- `reference` - learn from a log: an indexed log, or the uploaded files of a log that is not\n  indexed (with their `field_mappings`). `sampling_ratio` and `max_traces` select the\n  reference traces to learn from.\n- `specification` - no log: activities (or `num_activities`), a process tree in pm4py\n  notation or the shape of a random one, and `attributes`.\n\n**Control flow** (`engine`):\n- `markov` - k-order Markov chain over activities (`markov_order`), learnt from the reference.\n- `process_tree` - stochastic process tree: discovered from the reference with the Inductive\n  Miner (`noise_threshold`), or from the specification; choice and loop probabilities are\n  estimated from activity frequencies, or random.\n- `variants` - resampling of the reference variants by frequency.\n\n**Size**: `num_traces` (with `include_reference` and `count_reference`), `num_variants` with\n`variant_distribution`, `num_activities`, `min_trace_length`, `max_trace_length`, and Declare\n`constraints` that every new trace satisfies.\n\n**Time** (`timestamps`): learnt durations per pair of activities (`empirical`), rescaled into\n[`min_duration`, `max_duration`] (`range`), scaled so that each trace lasts `trace_duration`\n(`normalized`), or a fixed `step`; trace starts as learnt, uniform or Poisson, optionally\nspread over [`start_time`, `end_time`].\n\n**Attributes**: learnt ones are kept (`keep_attributes` selects them) with their distribution\nper activity; `attributes` overrides them (e.g. `cardinality`, `min`/`max`) or defines new\nones: categorical with `values`/`weights` or `cardinality` and `distribution`, numeric\nuniform, normal or lognormal, event- or trace-level, per-activity subsets, `null_ratio`.\n\n**Result**: the file is stored as an uploaded file of `log_name` (which must not exist, unless\n`overwrite`), in `output_format`. Index it with `/indexing/run` and the returned\n`index_config`, or set `index`. Download it with `/generation/download`. With a reference,\n`evaluation` compares the new traces with it. `seed` makes the run reproducible.",
+        "operationId": "generation_run",
+        "parameters": [
+          {
+            "name": "Prefer",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`",
+              "title": "Prefer"
+            },
+            "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationConfig"
+              },
+              "examples": {
+                "reference": {
+                  "summary": "Learn from an indexed log",
+                  "value": {
+                    "log_name": "orders_synthetic",
+                    "reference": {
+                      "log_name": "orders",
+                      "sampling_ratio": 0.5
+                    },
+                    "engine": "markov",
+                    "markov_order": 2,
+                    "num_traces": 5000,
+                    "num_variants": 200,
+                    "timestamps": {
+                      "mode": "empirical",
+                      "start_time": "2026-01-01T00:00:00Z"
+                    },
+                    "seed": 42
+                  }
+                },
+                "uploaded": {
+                  "summary": "Learn from an uploaded file that is not indexed",
+                  "value": {
+                    "log_name": "sample_synthetic",
+                    "reference": {
+                      "log_name": "sample",
+                      "source": "uploaded",
+                      "field_mappings": {
+                        "csv": {
+                          "trace_id": "case",
+                          "activity": "event",
+                          "start_timestamp": "time",
+                          "attributes": [
+                            "*"
+                          ]
+                        }
+                      }
+                    },
+                    "engine": "process_tree",
+                    "num_traces": 1000,
+                    "include_reference": true,
+                    "timestamps": {
+                      "mode": "range",
+                      "min_duration": 60,
+                      "max_duration": 7200
+                    },
+                    "index": true
+                  }
+                },
+                "specification": {
+                  "summary": "Generate from a specification",
+                  "value": {
+                    "log_name": "claims_synthetic",
+                    "specification": {
+                      "process_tree": "->('register', X('check basic', 'check full'), +('assess', 'notify'), X('pay', 'reject'))"
+                    },
+                    "num_traces": 2000,
+                    "constraints": [
+                      {
+                        "template": "not_coexistence",
+                        "source": "pay",
+                        "target": "reject"
+                      }
+                    ],
+                    "attributes": [
+                      {
+                        "name": "channel",
+                        "level": "trace",
+                        "values": [
+                          "web",
+                          "phone",
+                          "branch"
+                        ],
+                        "weights": [
+                          6,
+                          3,
+                          1
+                        ]
+                      },
+                      {
+                        "name": "resource",
+                        "cardinality": 12,
+                        "per_activity_cardinality": 3,
+                        "distribution": "zipf"
+                      },
+                      {
+                        "name": "amount",
+                        "type": "numeric",
+                        "level": "trace",
+                        "distribution": "lognormal",
+                        "mean": 900,
+                        "std": 600,
+                        "min": 10,
+                        "max": 20000,
+                        "decimals": 2
+                      }
+                    ],
+                    "timestamps": {
+                      "mode": "range",
+                      "min_duration": 300,
+                      "max_duration": 172800,
+                      "start_time": "2026-01-01T08:00:00Z",
+                      "end_time": "2026-03-31T18:00:00Z"
+                    },
+                    "output_format": "xes"
+                  }
+                },
+                "random": {
+                  "summary": "Random process with given sizes",
+                  "value": {
+                    "log_name": "random_synthetic",
+                    "specification": {
+                      "structure": {
+                        "loop": 0.2,
+                        "parallel": 0.1
+                      }
+                    },
+                    "num_activities": 15,
+                    "num_traces": 10000,
+                    "num_variants": 50,
+                    "variant_distribution": "zipf",
+                    "min_trace_length": 3,
+                    "max_trace_length": 30,
+                    "timestamps": {
+                      "mode": "normalized",
+                      "trace_duration": 86400
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Returned immediately with the task pid in the header; the body is sent once the task has finished. A failure is reported in the body as an `ErrorResponse`, whose `code` is 400 or higher; the HTTP status stays 200. Send `Prefer: respond-async` to get the actual status and media type from `/tasks/retrieve` instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response 200 Generation Run",
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/GenerationResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "X-Siesta-PID": {
+                "description": "Pid of the task executing this request (see `/tasks`)",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "With `Prefer: respond-async`: the task was accepted. Its result, with the actual status and media type, is served by the `Location` (`/tasks/retrieve`; add `wait=true` to wait for it).",
+            "headers": {
+              "X-Siesta-PID": {
+                "description": "Pid of the task executing this request (see `/tasks`)",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "URL of the result",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskAcceptedResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/generation/download": {
+      "get": {
+        "tags": [
+          "generation"
+        ],
+        "summary": "Api Download",
+        "description": "Download an uploaded file of a log, such as a generated log.\n\nThe response is the file: CSV as `text/csv`, XES as `application/xml`, JSON as\n`application/octet-stream`. Without `batch`, the media type cannot be known before the file\nis found, and is `application/octet-stream`.\n\n**Query params:**\n- `log_name` *(str)* - name of the log. **Required.**\n- `storage_namespace` *(str, default: `\"siesta\"`)* - storage namespace.\n- `batch` *(str)* - file to download; the most recently uploaded file of the log if omitted.",
+        "operationId": "generation_download",
+        "parameters": [
+          {
+            "name": "log_name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Name of the log",
+              "title": "Log Name"
+            },
+            "description": "Name of the log"
+          },
+          {
+            "name": "storage_namespace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Storage namespace",
+              "default": "siesta",
+              "title": "Storage Namespace"
+            },
+            "description": "Storage namespace"
+          },
+          {
+            "name": "batch",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "File to download, as returned by `run` (any uploaded file of the log); the latest file of the log if omitted",
+              "title": "Batch"
+            },
+            "description": "File to download, as returned by `run` (any uploaded file of the log); the latest file of the log if omitted"
+          },
+          {
+            "name": "Prefer",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`",
+              "title": "Prefer"
+            },
+            "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Returned immediately with the task pid in the header; the body is sent once the task has finished. A failure is reported in the body as an `ErrorResponse`, whose `code` is 400 or higher; the HTTP status stays 200. Send `Prefer: respond-async` to get the actual status and media type from `/tasks/retrieve` instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Generation Download",
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             },
@@ -4025,6 +4399,197 @@
         ],
         "title": "AttributeDeviationsResponse"
       },
+      "AttributeSpec": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Attribute name"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "event",
+              "trace"
+            ],
+            "title": "Level",
+            "description": "'trace': one value per trace, repeated on its events",
+            "default": "event"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "categorical",
+              "numeric"
+            ],
+            "title": "Type",
+            "description": "Kind of values",
+            "default": "categorical"
+          },
+          "values": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Values",
+            "description": "Categorical values"
+          },
+          "weights": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weights",
+            "description": "Relative frequency of each of `values`"
+          },
+          "cardinality": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cardinality",
+            "description": "Number of distinct values. Without `values`, values '<name>_1', '<name>_2', ... are generated; for a learnt attribute, its most frequent values are kept (or new ones added)"
+          },
+          "per_activity_cardinality": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Activity Cardinality",
+            "description": "Event attributes: each activity uses only a random subset of this many values"
+          },
+          "distribution": {
+            "type": "string",
+            "enum": [
+              "uniform",
+              "zipf",
+              "normal",
+              "lognormal"
+            ],
+            "title": "Distribution",
+            "description": "Distribution of the values: categorical uniform or zipf; numeric uniform, normal or lognormal",
+            "default": "uniform"
+          },
+          "skew": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Skew",
+            "description": "Exponent of the zipf distribution",
+            "default": 1.0
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min",
+            "description": "Numeric: lowest value (for a learnt attribute, values are rescaled)"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max",
+            "description": "Numeric: highest value (for a learnt attribute, values are rescaled)"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean",
+            "description": "Numeric normal/lognormal: mean (defaults to the middle of min-max)"
+          },
+          "std": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Std",
+            "description": "Numeric normal/lognormal: standard deviation"
+          },
+          "decimals": {
+            "type": "integer",
+            "maximum": 12.0,
+            "minimum": 0.0,
+            "title": "Decimals",
+            "description": "Numeric: decimal places; 0 for integers",
+            "default": 2
+          },
+          "activities": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activities",
+            "description": "Event attributes: only events of these activities get it"
+          },
+          "null_ratio": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Null Ratio",
+            "description": "Share of the events (or traces) without a value",
+            "default": 0.0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "AttributeSpec",
+        "description": "An attribute of the generated events.\n\nIn specification mode, it defines an attribute. In reference mode, it overrides a learnt\nattribute of the same name (only the settings given), or adds a new one."
+      },
       "BatchesResponse": {
         "properties": {
           "code": {
@@ -4335,6 +4900,69 @@
           "pending_restart"
         ],
         "title": "ConfigChangeResponse"
+      },
+      "DeclareConstraint": {
+        "properties": {
+          "template": {
+            "type": "string",
+            "enum": [
+              "init",
+              "end",
+              "existence",
+              "absence",
+              "exactly",
+              "responded_existence",
+              "response",
+              "precedence",
+              "succession",
+              "alternate_response",
+              "alternate_precedence",
+              "chain_response",
+              "chain_precedence",
+              "chain_succession",
+              "coexistence",
+              "not_coexistence",
+              "choice",
+              "exclusive_choice",
+              "not_succession",
+              "not_chain_succession"
+            ],
+            "title": "Template",
+            "description": "Declare template, as named by the miner"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "description": "(First) activity"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target",
+            "description": "Second activity of a binary template"
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "N",
+            "description": "Number of occurrences, for existence (at least), absence (fewer than) and exactly",
+            "default": 1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "template",
+          "source"
+        ],
+        "title": "DeclareConstraint",
+        "description": "A Declare constraint that every generated trace satisfies (rejection sampling)."
       },
       "DeleteLogResponse": {
         "properties": {
@@ -4731,6 +5359,478 @@
           "task_dir"
         ],
         "title": "FileLocations"
+      },
+      "GenerationConfig": {
+        "properties": {
+          "log_name": {
+            "type": "string",
+            "title": "Log Name",
+            "description": "Name of the new log that receives the generated file"
+          },
+          "storage_namespace": {
+            "type": "string",
+            "title": "Storage Namespace",
+            "description": "Storage namespace of the new log",
+            "default": "siesta"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "title": "Overwrite",
+            "description": "Delete the log first if it exists; otherwise an existing log is refused",
+            "default": false
+          },
+          "output_format": {
+            "type": "string",
+            "enum": [
+              "csv",
+              "xes",
+              "json"
+            ],
+            "title": "Output Format",
+            "description": "Format of the generated file",
+            "default": "csv"
+          },
+          "index": {
+            "type": "boolean",
+            "title": "Index",
+            "description": "Index the generated file at once; otherwise it waits like an uploaded file",
+            "default": false
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed",
+            "description": "Seed of the random generator, for reproducible logs"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Learn from this log (reference mode)"
+          },
+          "specification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Specification"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Generate without a reference (specification mode)"
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "markov",
+              "process_tree",
+              "variants"
+            ],
+            "title": "Engine",
+            "description": "Control-flow model: 'markov' (k-order Markov chain of the reference), 'process_tree' (stochastic process tree, discovered from the reference with the Inductive Miner, or from the specification), 'variants' (resampling of the reference variants). 'auto' is 'markov' with a reference and 'process_tree' without",
+            "default": "auto"
+          },
+          "markov_order": {
+            "type": "integer",
+            "maximum": 6.0,
+            "minimum": 1.0,
+            "title": "Markov Order",
+            "description": "Number of preceding activities a 'markov' step depends on",
+            "default": 2
+          },
+          "noise_threshold": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "minimum": 0.0,
+            "title": "Noise Threshold",
+            "description": "'process_tree' with a reference: share of infrequent directly-follows paths ignored when discovering",
+            "default": 0.0
+          },
+          "num_traces": {
+            "type": "integer",
+            "maximum": 5000000.0,
+            "minimum": 0.0,
+            "title": "Num Traces",
+            "description": "Number of traces to generate",
+            "default": 1000
+          },
+          "include_reference": {
+            "type": "boolean",
+            "title": "Include Reference",
+            "description": "Also write the sampled reference traces to the new log",
+            "default": false
+          },
+          "count_reference": {
+            "type": "boolean",
+            "title": "Count Reference",
+            "description": "With include_reference: `num_traces` counts the reference traces, so fewer new traces are generated",
+            "default": false
+          },
+          "num_variants": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Num Variants",
+            "description": "Exact number of distinct activity sequences among the new traces"
+          },
+          "variant_distribution": {
+            "type": "string",
+            "enum": [
+              "model",
+              "uniform",
+              "zipf"
+            ],
+            "title": "Variant Distribution",
+            "description": "With num_variants: frequency of each variant, as produced by the model, uniform, or zipf",
+            "default": "model"
+          },
+          "variant_skew": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Variant Skew",
+            "description": "Exponent of the zipf variant distribution",
+            "default": 1.0
+          },
+          "num_activities": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Num Activities",
+            "description": "Number of distinct activities: with a reference, only its most frequent ones are kept; without, the number of generated activities (default 10)"
+          },
+          "min_trace_length": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Trace Length",
+            "description": "Shortest trace, in events"
+          },
+          "max_trace_length": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Trace Length",
+            "description": "Longest trace, in events"
+          },
+          "constraints": {
+            "items": {
+              "$ref": "#/components/schemas/DeclareConstraint"
+            },
+            "type": "array",
+            "title": "Constraints",
+            "description": "Declare constraints every new trace satisfies"
+          },
+          "max_attempts": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Max Attempts",
+            "description": "Traces drawn per accepted trace before the constraints, lengths or number of variants are reported as unsatisfiable",
+            "default": 100
+          },
+          "timestamps": {
+            "$ref": "#/components/schemas/TimestampConfig",
+            "description": "Timestamps of the generated events"
+          },
+          "attributes": {
+            "items": {
+              "$ref": "#/components/schemas/AttributeSpec"
+            },
+            "type": "array",
+            "title": "Attributes",
+            "description": "Attributes to define, or learnt ones to override"
+          },
+          "keep_attributes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keep Attributes",
+            "description": "Reference mode: learnt attributes to keep; all if omitted"
+          },
+          "anonymize": {
+            "type": "boolean",
+            "title": "Anonymize",
+            "description": "Reference mode: replace activity names and categorical attribute values by neutral ones",
+            "default": false
+          },
+          "trace_id_prefix": {
+            "type": "string",
+            "title": "Trace Id Prefix",
+            "description": "Prefix of the identifiers of the new traces",
+            "default": "syn_"
+          },
+          "evaluate": {
+            "type": "boolean",
+            "title": "Evaluate",
+            "description": "Reference mode: compare the generated log with the reference",
+            "default": true
+          },
+          "output_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Path",
+            "description": "Command line only: also copy the generated file to this prefix"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "log_name"
+        ],
+        "title": "GenerationConfig",
+        "description": "A generation run."
+      },
+      "GenerationResponse": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code",
+            "description": "200"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "log_name": {
+            "type": "string",
+            "title": "Log Name",
+            "description": "The new log"
+          },
+          "storage_namespace": {
+            "type": "string",
+            "title": "Storage Namespace"
+          },
+          "batch": {
+            "type": "string",
+            "title": "Batch",
+            "description": "Name of the stored file, for /generation/download and /indexing/batches"
+          },
+          "output_format": {
+            "type": "string",
+            "enum": [
+              "csv",
+              "xes",
+              "json"
+            ],
+            "title": "Output Format"
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "markov",
+              "process_tree",
+              "variants"
+            ],
+            "title": "Engine",
+            "description": "Control-flow model used"
+          },
+          "seed": {
+            "type": "integer",
+            "title": "Seed",
+            "description": "Seed of the run; repeat it to generate the same log"
+          },
+          "traces": {
+            "type": "integer",
+            "title": "Traces",
+            "description": "Traces in the file, including reference traces"
+          },
+          "new_traces": {
+            "type": "integer",
+            "title": "New Traces",
+            "description": "Generated traces"
+          },
+          "reference_traces": {
+            "type": "integer",
+            "title": "Reference Traces",
+            "description": "Reference traces copied into the file"
+          },
+          "events": {
+            "type": "integer",
+            "title": "Events"
+          },
+          "variants": {
+            "type": "integer",
+            "title": "Variants",
+            "description": "Distinct activity sequences in the file"
+          },
+          "activities": {
+            "type": "integer",
+            "title": "Activities",
+            "description": "Distinct activities in the file"
+          },
+          "attributes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Attributes",
+            "description": "Number of distinct values of each attribute"
+          },
+          "first_timestamp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Timestamp",
+            "description": "ISO 8601 (UTC)"
+          },
+          "last_timestamp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Timestamp",
+            "description": "ISO 8601 (UTC)"
+          },
+          "process_tree": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Process Tree",
+            "description": "Process tree that generated the traces (process_tree engine)"
+          },
+          "evaluation": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation",
+            "description": "With a reference: activity_jsd, directly_follows_jsd, trace_length_ks, duration_ks, variant_novelty and variant_coverage of the new traces"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "description": "Settings that could not be met exactly"
+          },
+          "indexed": {
+            "type": "boolean",
+            "title": "Indexed",
+            "description": "Whether the file was indexed by this run"
+          },
+          "index_result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index Result",
+            "description": "Response of the indexing run, if index was set"
+          },
+          "index_config": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Index Config",
+            "description": "Request for /indexing/run that indexes the file"
+          },
+          "time": {
+            "type": "number",
+            "title": "Time",
+            "description": "Duration in seconds"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "log_name",
+          "storage_namespace",
+          "batch",
+          "output_format",
+          "engine",
+          "seed",
+          "traces",
+          "new_traces",
+          "reference_traces",
+          "events",
+          "variants",
+          "activities",
+          "attributes",
+          "first_timestamp",
+          "last_timestamp",
+          "process_tree",
+          "evaluation",
+          "warnings",
+          "indexed",
+          "index_result",
+          "index_config",
+          "time"
+        ],
+        "title": "GenerationResponse"
       },
       "HTTPValidationError": {
         "properties": {
@@ -5617,6 +6717,94 @@
         "type": "object",
         "title": "QueryMethodInput"
       },
+      "ReferenceSource": {
+        "properties": {
+          "log_name": {
+            "type": "string",
+            "title": "Log Name",
+            "description": "Log to learn from: an indexed log, or a log whose files were only uploaded"
+          },
+          "storage_namespace": {
+            "type": "string",
+            "title": "Storage Namespace",
+            "description": "Storage namespace of the reference log",
+            "default": "siesta"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "indexed",
+              "uploaded"
+            ],
+            "title": "Source",
+            "description": "'indexed' reads the sequence table, 'uploaded' parses the uploaded files of the log (indexed or not), 'auto' uses the sequence table if the log is indexed",
+            "default": "auto"
+          },
+          "batches": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batches",
+            "description": "Uploaded files to read, by batch name; all files of the log if omitted ('uploaded' only)"
+          },
+          "field_mappings": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field Mappings",
+            "description": "Mapping of the columns of the uploaded files, as in an indexing request; the defaults of indexing if omitted ('uploaded' only)"
+          },
+          "composite_separator": {
+            "type": "string",
+            "title": "Composite Separator",
+            "description": "Separator of composite field mappings ('uploaded' only)",
+            "default": "::"
+          },
+          "sampling_ratio": {
+            "type": "number",
+            "maximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Sampling Ratio",
+            "description": "Share of the reference traces, drawn at random, from which the profile is learnt",
+            "default": 1.0
+          },
+          "max_traces": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Traces",
+            "description": "Upper bound on the number of sampled reference traces"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "log_name"
+        ],
+        "title": "ReferenceSource",
+        "description": "The log whose behaviour is learnt."
+      },
       "RestartResponse": {
         "properties": {
           "code": {
@@ -5873,6 +7061,45 @@
           "running"
         ],
         "title": "SparkStatus"
+      },
+      "Specification": {
+        "properties": {
+          "activities": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activities",
+            "description": "Activity names; otherwise `num_activities` names 'activity_1', 'activity_2', ..."
+          },
+          "process_tree": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Process Tree",
+            "description": "Process tree in pm4py notation, e.g. \"->('register', X('approve', 'reject'), 'notify')\"; a random tree over the activities if omitted"
+          },
+          "structure": {
+            "$ref": "#/components/schemas/TreeStructure",
+            "description": "Shape of the random process tree"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Specification",
+        "description": "Control flow of a log generated without a reference."
       },
       "StatisticsResponse": {
         "properties": {
@@ -6522,6 +7749,157 @@
         "additionalProperties": true,
         "type": "object",
         "title": "TemporalDeviationsConfig"
+      },
+      "TimestampConfig": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "empirical",
+              "range",
+              "normalized",
+              "fixed"
+            ],
+            "title": "Mode",
+            "description": "Time between consecutive events of a trace: 'empirical' as learnt per pair of activities (reference only), 'range' within [min_duration, max_duration] (a reference's durations are rescaled on a logarithmic scale), 'normalized' learnt or ranged, then scaled so that each trace lasts `trace_duration`, 'fixed' always `step`. 'auto' is 'empirical' with a reference and 'range' without",
+            "default": "auto"
+          },
+          "start_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Time",
+            "description": "ISO 8601 start of the first trace; that of the reference, or the start of today (UTC)"
+          },
+          "end_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Time",
+            "description": "ISO 8601 time by which every trace has started; trace starts are spread over [start_time, end_time]"
+          },
+          "arrival": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "empirical",
+              "uniform",
+              "poisson"
+            ],
+            "title": "Arrival",
+            "description": "Times between trace starts: as learnt ('empirical'), evenly spread ('uniform') or exponential ('poisson', mean `mean_interarrival`). 'auto' is 'empirical' with a reference and 'poisson' without",
+            "default": "auto"
+          },
+          "mean_interarrival": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Mean Interarrival",
+            "description": "Mean seconds between trace starts ('poisson')",
+            "default": 3600
+          },
+          "min_duration": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Min Duration",
+            "description": "Shortest time between events, in seconds ('range')",
+            "default": 60
+          },
+          "max_duration": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Max Duration",
+            "description": "Longest time between events, in seconds ('range')",
+            "default": 3600
+          },
+          "trace_duration": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Trace Duration",
+            "description": "Duration of every trace, in seconds ('normalized')",
+            "default": 3600
+          },
+          "step": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Step",
+            "description": "Time between events, in seconds ('fixed')",
+            "default": 60
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "TimestampConfig",
+        "description": "Timestamps of the generated events."
+      },
+      "TreeStructure": {
+        "properties": {
+          "sequence": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Sequence",
+            "description": "Weight of sequence blocks",
+            "default": 0.45
+          },
+          "choice": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Choice",
+            "description": "Weight of exclusive choice blocks",
+            "default": 0.2
+          },
+          "parallel": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Parallel",
+            "description": "Weight of parallel (interleaving) blocks",
+            "default": 0.15
+          },
+          "loop": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Loop",
+            "description": "Weight of loop blocks",
+            "default": 0.1
+          },
+          "inclusive": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Inclusive",
+            "description": "Weight of inclusive choice (OR) blocks",
+            "default": 0.1
+          },
+          "silent": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Silent",
+            "description": "Probability that a choice or loop can be skipped",
+            "default": 0.1
+          },
+          "loop_probability": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "minimum": 0.0,
+            "title": "Loop Probability",
+            "description": "Probability of each repetition of a loop",
+            "default": 0.3
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "TreeStructure",
+        "description": "Probabilities of the operators of a randomly generated process tree (specification mode).\n\nThe operator probabilities are relative weights; ``silent`` is the probability that a choice\nor a loop gets a silent (skip) branch."
       },
       "UploadResponse": {
         "properties": {

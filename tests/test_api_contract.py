@@ -172,6 +172,13 @@ def exchanges(siesta_app):
         call(f"analyser_{method}", "POST", f"/analyser/{method}", json={**LOG, **extra})
     call("analyser_directly_follows", "POST", "/analyser/directly_follows", json={**LOG, "return_csv": True})
 
+    # Generation: a log learnt from the contract log, then downloaded.
+    generated = {"log_name": "contract_generated", "storage_namespace": CONTRACT_NAMESPACE}
+    batch = call("generation_run", "POST", "/generation/run", json={
+        **generated, "reference": LOG, "num_traces": 20, "seed": 1, "index": True})["batch"]
+    call("generation_download", "GET", "/generation/download", params={**generated, "batch": batch})
+    call("manager_delete_log", "DELETE", "/manager/delete_log", params=generated)
+
     # Tasks.
     pid = recorded["mining_run"][0].headers[PID_HEADER]
     call("tasks_list", "GET", "/tasks/list")

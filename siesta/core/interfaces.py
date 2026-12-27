@@ -454,6 +454,29 @@ class StorageManager(ABC):
         pass
 
     @abstractmethod
+    def list_batches(self, metadata: MetaData) -> list[Dict[str, Any]]:
+        """Return all uploaded files of a log, indexed or not.
+
+        Args:
+            metadata: Identifies the log.
+
+        Returns:
+            One dictionary per file, in upload order, with the keys ``batch``, ``path`` (a URI
+            readable by Spark), ``uploaded_at`` (ISO 8601) and ``size`` (bytes). Empty if the
+            namespace does not exist.
+        """
+        pass
+
+    @abstractmethod
+    def download_batch(self, metadata: MetaData, batch: str, local_path: str) -> None:
+        """Copy an uploaded file of a log to a local path.
+
+        Raises:
+            FileNotFoundError: If the log has no such file.
+        """
+        pass
+
+    @abstractmethod
     def remove_pending_batch(self, metadata: MetaData, batch: str, delete_file: bool = False) -> None:
         """Remove a batch from the indexing queue.
 

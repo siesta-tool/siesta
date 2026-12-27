@@ -488,6 +488,36 @@ class S3Manager(StorageManager):
             for obj in sorted(objects, key=lambda obj: obj["Key"])
         ]
 
+    def list_batches(self, metadata: MetaData) -> list[Dict[str, Any]]:
+        """Return all files under the ``batches/`` prefix of the log, sorted by name (upload order)."""
+        prefix = f"{metadata.log_name}/batches/"
+        pages = self.s3_client.get_paginator("list_objects_v2").paginate(Bucket=metadata.storage_namespace, Prefix=prefix)
+        try:
+            objects = [obj for page in pages for obj in page.get("Contents", [])]
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "NoSuchBucket":
+                return []
+            raise
+        return [
+            {
+                "batch": (batch := obj["Key"].removeprefix(prefix)),
+                "path": f"s3a://{metadata.storage_namespace}/{prefix}{batch}",
+                "uploaded_at": obj["LastModified"].isoformat(),
+                "size": obj["Size"],
+            }
+            for obj in sorted(objects, key=lambda obj: obj["Key"])
+            if obj["Key"] != prefix
+        ]
+
+    def download_batch(self, metadata: MetaData, batch: str, local_path: str) -> None:
+        """Download a file under the ``batches/`` prefix of the log."""
+        try:
+            self.s3_client.download_file(metadata.storage_namespace, f"{metadata.log_name}/batches/{batch}", local_path)
+        except ClientError as e:
+            if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NoSuchBucket"):
+                raise FileNotFoundError(f"Log '{metadata.log_name}' has no file '{batch}'.") from e
+            raise
+
     def remove_pending_batch(self, metadata: MetaData, batch: str, delete_file: bool = False) -> None:
         """Delete the pending marker of a batch and, if ``delete_file`` is set, the file itself."""
         self.s3_client.delete_object(Bucket=metadata.storage_namespace, Key=self._pending_key(metadata, batch))

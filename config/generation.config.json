@@ -1,0 +1,12 @@
+{
+    "log_name": "groundtruth_synthetic",
+    "storage_namespace": "siesta",
+    "overwrite": true,
+    "reference": {"log_name": "groundtruth", "storage_namespace": "siesta"},
+    "engine": "markov",
+    "markov_order": 2,
+    "num_traces": 100,
+    "timestamps": {"mode": "empirical"},
+    "seed": 42,
+    "index": true
+}

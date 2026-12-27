@@ -35,6 +35,7 @@ from siesta.core.taskManager import describe_params, get_task_manager
 _MEDIA_SCHEMAS = {
     "text/csv": {"type": "string"},
     "text/html": {"type": "string"},
+    "application/xml": {"type": "string"},
     "image/png": {"type": "string", "format": "binary"},
     "application/octet-stream": {"type": "string", "format": "binary"},
 }

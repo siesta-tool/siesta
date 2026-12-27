@@ -28,6 +28,8 @@ those three fields, and Siesta builds indexes that every later request reuses.
 - **Index** CSV, XES or JSON files, or a Kafka stream. New events extend the existing indexes.
 - **Query** for patterns with gaps, repetition, alternatives, negation and attribute conditions.
 - **Mine** Declare constraints, i.e. the rules that traces follow ("every *paid* is followed by *shipped*").
+- **Generate** synthetic logs, learnt from a log or from a specification of activities,
+  structure and attributes, with control over their size, variants, timestamps and attributes.
 - **Analyse** loops, durations, bottlenecks and deviations, compare groups of traces, and
   discover process models (BPMN, Petri net, directly-follows graph).
 - **Follow** each request as a task: its pid comes at once, and its result can still be retrieved
@@ -227,7 +229,40 @@ curl -X POST http://localhost:8000/analyser/bpmn \
   -d '{"log_name": "orders", "output_format": "png"}' -o orders.png
 ```
 
-### 5. Follow and cancel requests
+### 5. Generate a synthetic log
+
+Learn from `orders` and generate a new log, `orders_synthetic`, with 1000 traces. It is stored as
+an uploaded file of the new log, here indexed at once:
+
+```bash
+curl -X POST http://localhost:8000/generation/run \
+  -H "Content-Type: application/json" \
+  -d '{
+    "log_name": "orders_synthetic",
+    "reference": {"log_name": "orders"},
+    "num_traces": 1000,
+    "seed": 42,
+    "index": true
+  }'
+
+curl "http://localhost:8000/generation/download?log_name=orders_synthetic" -o orders_synthetic.csv
+```
+
+Without `index`, the file waits like any upload: index it with `/indexing/run` and the
+`index_config` of the response. The response also reports, in `evaluation`, how close the new
+traces are to the reference (divergence of activity and directly-follows frequencies, and of
+trace lengths and durations, and the share of new variants).
+
+| Setting | Choices |
+|---|---|
+| source | `reference`: an indexed log, or the uploaded files of one (`"source": "uploaded"`, with `field_mappings`); `sampling_ratio`, `max_traces`. Or `specification`: `activities` or `num_activities`, a `process_tree` in pm4py notation, or the `structure` of a random one |
+| `engine` | `markov` (k-order Markov chain, `markov_order`), `process_tree` (Inductive Miner on the reference, or the specification, with probabilities from activity frequencies), `variants` (resampling of the reference variants) |
+| size | `num_traces`, `include_reference`, `count_reference`, `num_variants` with `variant_distribution` (`model`, `uniform`, `zipf`), `num_activities`, `min_trace_length`, `max_trace_length`, Declare `constraints` |
+| `timestamps` | `mode`: `empirical` (learnt per pair of activities), `range` (`min_duration`-`max_duration`), `normalized` (every trace lasts `trace_duration`), `fixed` (`step`); trace starts `arrival`, `start_time`, `end_time` |
+| `attributes` | learnt per activity, or trace-level; `keep_attributes` selects them, and `attributes` overrides them (`cardinality`, `min`/`max`, ...) or adds new ones (`values`/`weights`, `cardinality`, `distribution`, `per_activity_cardinality`, `null_ratio`) |
+| output | `output_format` (`csv`, `xes`, `json`), `overwrite`, `anonymize`, `seed` |
+
+### 6. Follow and cancel requests
 
 Almost every request runs as a task. Its pid is in the `X-Siesta-PID` header, which arrives at once;
 the result follows on the same connection. The task does not need that connection: if it breaks,
@@ -264,6 +299,7 @@ original file.
 | `POST /querying/detection` | Uses the pair index to discard traces that cannot match, then checks the pattern on the rest | `pairs_index` | – |
 | `POST /querying/statistics` | Looks up counts and durations for each pair of activities in the pattern | `count_table` | – |
 | `POST /querying/exploration` | Ranks the activities most likely to follow a pattern | `count_table`, `pairs_index` | – |
+| `POST /generation/run` | Learns the profile of a reference log (or reads a specification), draws new traces, and stores them as an uploaded file of a new log | `sequence_table` or uploaded files | the file, in the new log |
 | `POST /mining/run` | Mines the traces that changed since the last run and updates the stored constraints | `sequence_table`, `activity_index` | `declare_constraints/`, CSV in `output/results/<pid>/` |
 | `POST /analyser/<method>` | Runs one analysis, group comparison or model discovery | `sequence_table` | result file in `output/results/<pid>/` |
 | `/manager/<action>` | Lists, inspects or deletes logs; runs read-only SQL on their tables | any table | – |
@@ -276,6 +312,7 @@ original file.
 | Group | Endpoints |
 |---|---|
 | Indexing | `POST upload`, `POST run`, `GET batches`, `DELETE delete_batch` |
+| Generation | `POST run`, `GET download` |
 | Analysis | `directly_follows`, `loop_detection`, `durations`, `bottlenecks`, `attribute_deviations`, `temporal_deviations` |
 | Group comparison | `ngrams`, `rare_rules`, `targeted_rules` |
 | Process models | `dfg_model`, `bpmn`, `petri_net` |
@@ -440,6 +477,7 @@ python main.py <module> --config config/siesta.config.json <module option> <file
 |---|---|---|
 | `indexer` | `--index_config` | [config/index.config.json](config/index.config.json) |
 | `executor` (queries) | `--query_config` | [config/query.config.json](config/query.config.json) |
+| `generator` | `--generation_config` | [config/generation.config.json](config/generation.config.json) |
 | `miner` | `--mining_config` | [config/mining.config.json](config/mining.config.json) |
 | `analyser` | `--analyser_config` | [config/analyser.config.json](config/analyser.config.json) |
 
@@ -502,7 +540,7 @@ siesta/
   api/                turns module routes into FastAPI endpoints; the API contract (contract.py, openapi.py)
   core/               configuration, system/file/task managers, Spark session, module discovery, interfaces
   model/              event, table and constraint schemas
-  modules/            index, query, mine, analyser, manager, tasks, system
+  modules/            index, query, mine, analyser, generate, manager, tasks, system
                       each: main.py (routes, command line), config.py (request models),
                       runner.py (what a run does), and the algorithms
   storage/S3/         storage backend

@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-API_VERSION = "1.0.0"
+API_VERSION = "1.1.0"
 
 # Headers set by the API.
 PID_HEADER = "X-Siesta-PID"                  # Pid of the task executing a request.
@@ -263,6 +263,37 @@ class BatchesResponse(Body):
     log_name: str
     storage_namespace: str
     batches: List[PendingBatch] = Field(description="In the order in which they will be indexed")
+
+
+# ----------------------------------------------------------------------
+# Generation
+# ----------------------------------------------------------------------
+
+class GenerationResponse(Message):
+    log_name: str = Field(description="The new log")
+    storage_namespace: str
+    batch: str = Field(description="Name of the stored file, for /generation/download and /indexing/batches")
+    output_format: Literal["csv", "xes", "json"]
+    engine: Literal["markov", "process_tree", "variants"] = Field(description="Control-flow model used")
+    seed: int = Field(description="Seed of the run; repeat it to generate the same log")
+    traces: int = Field(description="Traces in the file, including reference traces")
+    new_traces: int = Field(description="Generated traces")
+    reference_traces: int = Field(description="Reference traces copied into the file")
+    events: int
+    variants: int = Field(description="Distinct activity sequences in the file")
+    activities: int = Field(description="Distinct activities in the file")
+    attributes: Dict[str, int] = Field(description="Number of distinct values of each attribute")
+    first_timestamp: str | None = Field(description="ISO 8601 (UTC)")
+    last_timestamp: str | None = Field(description="ISO 8601 (UTC)")
+    process_tree: str | None = Field(description="Process tree that generated the traces (process_tree engine)")
+    evaluation: Dict[str, Any] | None = Field(
+        description="With a reference: activity_jsd, directly_follows_jsd, trace_length_ks, duration_ks, "
+                    "variant_novelty and variant_coverage of the new traces")
+    warnings: List[str] = Field(description="Settings that could not be met exactly")
+    indexed: bool = Field(description="Whether the file was indexed by this run")
+    index_result: Dict[str, Any] | None = Field(description="Response of the indexing run, if index was set")
+    index_config: Dict[str, Any] = Field(description="Request for /indexing/run that indexes the file")
+    time: float = Field(description="Duration in seconds")
 
 
 # ----------------------------------------------------------------------
