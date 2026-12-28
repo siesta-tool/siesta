@@ -36,7 +36,7 @@ those three fields, and Siesta builds indexes that every later request reuses.
   if the connection drops. Tasks can be listed and cancelled.
 
 It runs on Apache Spark and S3-compatible storage, on one machine or a cluster, and is used
-through a REST API, a command line or a [web UI](ui/README.md).
+through a REST API, a command line or the web UI, [siesta-ui](https://github.com/siesta-tool/siesta-ui).
 
 ## Quick start
 
@@ -54,7 +54,8 @@ docker run -d --name siesta \
 ```
 
 For ports, memory, credentials and external Spark clusters, see the
-[all-in-one image guide](siesta/dockerbase/AllInOne/README.md).
+[all-in-one image guide](siesta/dockerbase/AllInOne/README.md). Its compose file also starts the
+web UI on <http://localhost:3000>.
 
 ### Option B: clone the repository
 
@@ -412,22 +413,26 @@ original file.
 | `POST /generation/run` | Learns the profile of a reference log (or reads a specification), draws new traces, and stores them as an uploaded file of a new log | `sequence_table` or uploaded files | the file, in the new log |
 | `POST /mining/run` | Mines the traces that changed since the last run and updates the stored constraints | `sequence_table`, `activity_index` | `declare_constraints/`, CSV in `output/results/<pid>/` |
 | `POST /analyser/<method>` | Runs one analysis, group comparison or model discovery | `sequence_table` | result file in `output/results/<pid>/` |
+| `POST /pipelines/run` | Runs the steps of a pipeline, each as its endpoint would | as its steps | outputs in `output/results/<pid>/`, alerts in `output/pipelines/` |
 | `/manager/<action>` | Lists, inspects or deletes logs; runs read-only SQL on their tables | any table | – |
-| `/tasks/<action>` | Lists, inspects, retrieves or cancels the tasks of the other requests | `output/tasks` | – |
+| `/tasks/<action>` | Lists, inspects, retrieves, reads the logs of or cancels the tasks of the other requests | `output/tasks` | – |
 | `/system/<action>` | Shows the state of Siesta, and reads or changes its configuration while it runs | – | `output/system/overrides.json` |
 
 <details>
-<summary><b>All <code>/indexing</code>, <code>/analyser</code>, <code>/manager</code>, <code>/tasks</code> and <code>/system</code> endpoints</b></summary>
+<summary><b>All endpoints, by module</b></summary>
 
 | Group | Endpoints |
 |---|---|
 | Indexing | `POST upload`, `POST run`, `GET batches`, `DELETE delete_batch` |
+| Querying | `POST detection`, `POST statistics`, `POST exploration` |
 | Generation | `POST run`, `GET download` |
+| Mining | `POST run` |
 | Analysis | `directly_follows`, `loop_detection`, `durations`, `bottlenecks`, `attribute_deviations`, `temporal_deviations` |
 | Group comparison | `ngrams`, `rare_rules`, `targeted_rules` |
 | Process models | `dfg_model`, `bpmn`, `petri_net` |
 | Management | `GET namespaces`, `GET log_metadata`, `GET tables`, `POST query`, `DELETE delete_log`, `DELETE delete_namespace` |
-| Tasks | `GET list`, `GET inspect`, `GET retrieve`, `POST cancel` |
+| Pipelines | `GET operators`, `POST validate`, `POST create`, `PUT update`, `POST set_enabled`, `DELETE delete`, `GET list`, `GET inspect`, `POST run`, `GET runs`, `GET run_status`, `GET output`, `GET alerts`, `POST acknowledge_alert`, `GET watchdog` |
+| Tasks | `GET list`, `GET inspect`, `GET retrieve`, `GET logs`, `POST cancel` |
 | System | `GET config`, `GET schema`, `GET status`, `PUT update`, `DELETE reset`, `POST restart` |
 
 </details>
@@ -444,8 +449,15 @@ the abstract `StorageManager`. The default backend, `S3Manager`, keeps them unde
 
 Each request runs as a task in that process. The task manager starts it, answers with its pid at
 once and stores its state and result in `output/tasks`, so the result outlives the connection and a
-restart. Requests that change the same log wait for each other; different logs are processed in
-parallel.
+restart. Each task also keeps its own log there. Requests that change the same log wait for each
+other; different logs are processed in parallel.
+
+A pipeline run is one task too. Its steps call the same code as the endpoints, in parallel where
+they do not depend on each other. The watchdog, a thread of the API process, starts pipelines on
+their schedules, when events are indexed, or when another pipeline finishes.
+
+The web UI, [siesta-ui](https://github.com/siesta-tool/siesta-ui), is a separate client of the API,
+built against [openapi.json](openapi.json) (see [The API contract](#the-api-contract)).
 
 The system manager ([siesta/core/systemManager.py](siesta/core/systemManager.py)) owns the system
 configuration and what is built from it: the file manager, the task manager, the Spark session and
@@ -666,7 +678,7 @@ config/               sample configurations
 datasets/             small sample logs
 tests/                test suite
 openapi.json          the published API contract (generated)
-ui/                   Streamlit web UI
+ui/                   the older Streamlit front end (the web UI is siesta-ui, in its own repository)
 ```
 
 ### Add a module
