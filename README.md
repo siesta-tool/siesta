@@ -276,8 +276,15 @@ curl -i -X POST http://localhost:8000/mining/run \
 curl "http://localhost:8000/tasks/list"                     # all tasks: pid, endpoint, parameters, state
 curl "http://localhost:8000/tasks/inspect?pid=<pid>"        # one of them
 curl "http://localhost:8000/tasks/retrieve?pid=<pid>"       # its result; add &wait=true to wait for it
+curl "http://localhost:8000/tasks/logs?pid=<pid>"           # what it has logged so far
 curl -X POST "http://localhost:8000/tasks/cancel?pid=<pid>"
 ```
+
+Each task has its own log: what Siesta reported while running it, also while it still runs. To
+follow a task, repeat `/tasks/logs` with `since` set to the `next` of the previous answer, until
+its `state` is no longer `queued` or `running`. On the command line, `tasks --logs <pid>` prints
+it. In the console, and in `docker logs`, each line shows the first 8 characters of the pid of the
+task that wrote it, or `-` outside any task.
 
 Because the header is sent before the outcome is known, the HTTP status of a task's own response is
 always 200. To see whether it failed, check `code` in the body or `state` in `/tasks/inspect`.
@@ -388,7 +395,7 @@ A few points:
 - **Settings:** `pipelines_watchdog_enabled`, `pipeline_max_parallel_nodes`, `alert_history`,
   `watchdog_poll_seconds` and `webhook_allowed_hosts`. All of them can be changed while Siesta runs.
 
-On the command line, `python main.py pipelines --pipeline_config watch.json` runs a definition once.
+On the command line, `python main.py pipelines --pipelines_config watch.json` runs a definition once.
 
 ## How requests work
 
@@ -466,7 +473,7 @@ The **system configuration** is built from layers. Each layer overrides the ones
   "output_dir": "output",
   "task_history": 200,
   "max_concurrent_tasks": 16,
-  "module_defaults": { "miner": { "support_threshold": 0.1 } }
+  "module_defaults": { "mining": { "support_threshold": 0.1 } }
 }
 ```
 
@@ -571,30 +578,36 @@ python main.py --config config/siesta.config.json
 
 ### Command line
 
-Each module also runs as a one-off job. The module name comes first:
+Each module also runs as a one-off job. The module name, the same as in its URLs, comes first, and
+its request file follows `--<module>_config`:
 
 ```bash
-python main.py <module> --config config/siesta.config.json <module option> <file.json>
+python main.py <module> --config config/siesta.config.json --<module>_config <file.json>
 ```
 
-| Module | Option | Sample file |
-|---|---|---|
-| `indexer` | `--index_config` | [config/index.config.json](config/index.config.json) |
-| `executor` (queries) | `--query_config` | [config/query.config.json](config/query.config.json) |
-| `generator` | `--generation_config` | [config/generation.config.json](config/generation.config.json) |
-| `miner` | `--mining_config` | [config/mining.config.json](config/mining.config.json) |
-| `analyser` | `--analyser_config` | [config/analyser.config.json](config/analyser.config.json) |
+| Module | Sample file |
+|---|---|
+| `indexing` | [config/index.config.json](config/index.config.json) |
+| `querying` | [config/query.config.json](config/query.config.json) |
+| `generation` | [config/generation.config.json](config/generation.config.json) |
+| `mining` | [config/mining.config.json](config/mining.config.json) |
+| `analyser` | [config/analyser.config.json](config/analyser.config.json) |
+| `pipelines` | a pipeline definition (see [7. Build pipelines](#7-build-pipelines-and-watch-for-changes)) |
 
-The files take the same keys as the API requests, plus `log_path` for `indexer` and `method` for
-`executor` and `analyser`. Without `log_path`, `indexer` indexes the uploaded files. The samples use the bundled log
-[datasets/groundtruth.csv](datasets/groundtruth.csv): run `indexer` once, then the others in any
+For example, `python main.py indexing --indexing_config config/index.config.json`. The former names
+(`indexer`, `executor`, `miner`, `generator`, and the options `--index_config` and `--query_config`)
+still work, with a warning; so do the former names as keys of `module_defaults`.
+
+The files take the same keys as the API requests, plus `log_path` for `indexing` and `method` for
+`querying` and `analyser`. Without `log_path`, `indexing` indexes the uploaded files. The samples use the bundled log
+[datasets/groundtruth.csv](datasets/groundtruth.csv): run `indexing` once, then the others in any
 order. For your own log, change `log_name` in each file, and `log_path` and `field_mappings` in
 the index configuration.
 
 These runs are recorded as tasks too. `tasks` shows them, and those of the API:
 
 ```bash
-python main.py tasks --config config/siesta.config.json --list      # or --inspect <pid>, --retrieve <pid>
+python main.py tasks --config config/siesta.config.json --list      # or --inspect, --retrieve, --logs <pid>
 ```
 
 `system` shows or changes the system configuration (neither `tasks` nor `system` starts Spark):
@@ -644,7 +657,7 @@ siesta/
   api/                turns module routes into FastAPI endpoints; the API contract (contract.py, openapi.py)
   core/               configuration, system/file/task managers, Spark session, module discovery, interfaces
   model/              event, table and constraint schemas
-  modules/            index, query, mine, analyser, generate, pipelines, manager, tasks, system
+  modules/            indexing, querying, mining, analyser, generation, pipelines, manager, tasks, system
                       each: main.py (routes, command line), config.py (request models),
                       runner.py (what a run does), and the algorithms
   storage/S3/         storage backend
@@ -659,7 +672,8 @@ ui/                   Streamlit web UI
 ### Add a module
 
 Create `siesta/modules/<name>/__init__.py` and `siesta/modules/<name>/main.py`. Siesta finds the
-module at startup, with no registration:
+module at startup, with no registration. The folder name is the module's name: the prefix of its
+URLs, its command-line name and its key in `module_defaults`. Here, in `siesta/modules/counting/`:
 
 ```python
 from pydantic import BaseModel
@@ -678,10 +692,6 @@ class CountResponse(Body):      # put it in siesta/api/contract.py: it is part o
 
 
 class Counting(SiestaModule):
-    name = "counter"            # command-line name, and its key in module_defaults
-    version = "1.0.0"
-    route_prefix = "counting"   # URLs are /counting/<endpoint>
-
     def register_routes(self):
         return {"events": ("POST", self.count_events, {"response": CountResponse})}   # POST /counting/events
 
@@ -691,7 +701,7 @@ class Counting(SiestaModule):
         return {"events": self.storage.read_sequence_table(self.load_metadata(config)).count()}
 
     def cli_run(self, args):
-        return self.count_events(CountConfig(**self.cli_config(args, "count_config")))
+        return self.count_events(CountConfig(**self.cli_config(args)))    # --counting_config <file>
 ```
 
 Requests to the module run as tasks, at the same time, on the same module object: keep the state

@@ -42,7 +42,7 @@ from stream.Stream import InputStream, OutputStream
 from transformation.PatternPreprocessingParameters import PatternPreprocessingParameters
 from transformation.PatternTransformationRules import PatternTransformationRules
 
-from siesta.modules.query.parse_seql import (
+from siesta.modules.querying.parse_seql import (
     ActivityNode, ElementNode, NegatedNode,
     OrNode, Quantifier, SeqNode, StringLiteral, VarExpr, parse_pattern,
 )

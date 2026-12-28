@@ -14,12 +14,12 @@ import uuid
 from typing import Any, Dict
 
 from siesta.core import events
-from siesta.core.logger import timed
+from siesta.core.timing import timed
 from siesta.core.sparkManager import get_spark_session
 from siesta.core.storageFactory import get_storage_manager
 from siesta.core.taskManager import check_cancelled, release_spark_memory, uncancellable
 from siesta.model.StorageModel import MetaData
-from siesta.modules.index.builders import (
+from siesta.modules.indexing.builders import (
     STREAM_STEPS, UPLOAD_STEP, UPLOAD_TABLES, build_activity_index, build_count_table,
     build_last_checked_index_and_count_streamed, build_last_checked_table, build_pairs_index,
     build_sequence_table, stream_name, update_log_totals,
@@ -32,7 +32,7 @@ class IndexRun:
     """A single indexing run of a log.
 
     Args:
-        config: The merged index configuration (see ``siesta.modules.index.config.IndexConfig``).
+        config: The merged index configuration (see ``siesta.modules.indexing.config.IndexConfig``).
         storage_type: The storage backend of the log.
     """
 

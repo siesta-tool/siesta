@@ -153,15 +153,15 @@ def test_module_defaults(start):
         support_threshold: float = 0.0
         storage_namespace: str = "siesta"
 
-    class Miner(SiestaModule):
-        name = "miner"
+    class Mining(SiestaModule):
+        pass
 
     start(module_defaults={"*": {"storage_namespace": "prod", "unrelated": 1},
-                           "miner": {"support_threshold": 0.3}})
-    assert Miner().merge_config(Request, Request()) == {
+                           "miner": {"support_threshold": 0.3}})   # A former module name, moved to "mining".
+    assert Mining().merge_config(Request, Request()) == {
         "log_name": "example_log", "support_threshold": 0.3, "storage_namespace": "prod"}
-    assert Miner().merge_config(Request, Request(support_threshold=0.0))["support_threshold"] == 0.0
-    assert Miner().merge_config(Request, {"log_name": "x"})["support_threshold"] == 0.3
+    assert Mining().merge_config(Request, Request(support_threshold=0.0))["support_threshold"] == 0.0
+    assert Mining().merge_config(Request, {"log_name": "x"})["support_threshold"] == 0.3
 
 
 class TestDrain:

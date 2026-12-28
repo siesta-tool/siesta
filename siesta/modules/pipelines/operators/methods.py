@@ -77,7 +77,7 @@ class SourceLog(Operator):
 def _query_operator(method: str, title: str, description: str, outputs: Tuple[Port, ...],
                     outputs_of: Callable[[Dict[str, Any]], Dict[str, Any]]) -> type[Operator]:
     """Create the operator of a query method; ``outputs_of`` turns the response body into artifacts."""
-    from siesta.modules.query.config import QueryConfig
+    from siesta.modules.querying.config import QueryConfig
 
     class QueryOperator(Operator):
         id = f"query.{method}"
@@ -87,7 +87,7 @@ def _query_operator(method: str, title: str, description: str, outputs: Tuple[Po
         bindable = {"query.pattern": ("format", "value"), "support_threshold": ("value",)}
 
         def run(self, ctx: NodeContext):
-            from siesta.modules.query.main import Querying
+            from siesta.modules.querying.main import Querying
             result = Querying()._query(method, {**ctx.params, **_log_config(ctx)})
             if isinstance(result, dict) and result.get("code", 200) >= 400:
                 raise ValueError(result.get("message"))
@@ -135,7 +135,7 @@ register(_query_operator(
 # ----------------------------------------------------------------------
 
 def _mining_params() -> type[BaseModel]:
-    from siesta.modules.mine.config import MiningConfig
+    from siesta.modules.mining.config import MiningConfig
     return derive_params(MiningConfig, "MiningParams", (*LOG_FIELDS, "output_path"))
 
 
@@ -160,9 +160,9 @@ class MiningRunOperator(Operator):
     bindable = {"support_threshold": ("value",), "confidence_threshold": ("value",), "interest_threshold": ("value",)}
 
     def run(self, ctx: NodeContext):
-        from siesta.modules.mine.config import MiningConfig
-        from siesta.modules.mine.main import Mining
-        from siesta.modules.mine.runner import CATEGORIES, MiningRun
+        from siesta.modules.mining.config import MiningConfig
+        from siesta.modules.mining.main import Mining
+        from siesta.modules.mining.runner import CATEGORIES, MiningRun
         module = Mining()
         config = module.merge_config(MiningConfig, {**ctx.params, **_log_config(ctx), "output_path": ctx.node_id})
         module.require_log(config)

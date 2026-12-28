@@ -5,7 +5,7 @@ from xml.sax.saxutils import quoteattr
 import numpy as np
 import pandas as pd
 
-from siesta.modules.generate.synthesis import to_iso
+from siesta.modules.generation.synthesis import to_iso
 
 # Field mappings of an indexing request for each output format.
 FIELD_MAPPINGS = {

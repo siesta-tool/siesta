@@ -96,7 +96,7 @@ class StorageManagerFactory:
                     f"Available options: {', '.join(cls._registry.keys())}"
                 )
             
-            logger.info(f"Creating storage manager: {storage_type} ({manager_class.name} v{manager_class.version})")
+            logger.info(f"Creating storage manager: {storage_type} ({manager_class.name})")
             return manager_class()
             
         except (ValueError, RuntimeError) as e:

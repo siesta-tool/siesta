@@ -41,9 +41,6 @@ _CHANGE_ERRORS = {
 class System(SiestaModule):
     """Inspection and runtime modification of the system configuration and system state."""
 
-    name = "system"
-    version = "1.0.0"
-    route_prefix = "system"
     cli_as_task = False
     needs_spark = False
 
@@ -88,7 +85,7 @@ class System(SiestaModule):
             "tasks": {"summary": "Limit the number of concurrent tasks", "value": {"max_concurrent_tasks": 4}},
             "spark": {"summary": "Increase executor memory (restarts Spark)", "value": {"spark_executor_memory": "16g"}},
             "defaults": {"summary": "Change the default request values of a module",
-                         "value": {"module_defaults": {"miner": {"support_threshold": 0.1}}}},
+                         "value": {"module_defaults": {"mining": {"support_threshold": 0.1}}}},
         })],
         force: bool = _FORCE,
         timeout: float = _TIMEOUT,

@@ -18,8 +18,8 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from siesta.modules.generate import constraints, engines, synthesis
-from siesta.modules.generate.config import DeclareConstraint, GenerationConfig
+from siesta.modules.generation import constraints, engines, synthesis
+from siesta.modules.generation.config import DeclareConstraint, GenerationConfig
 
 NAMESPACE = "siesta-test"
 REFERENCE = "test_generation_reference"
@@ -216,8 +216,8 @@ def generation(siesta_app, tmp_path_factory):
     """Index the reference log, upload a copy without indexing it, and return the module."""
     from siesta.core.storageFactory import get_storage_manager
     from siesta.model.StorageModel import MetaData
-    from siesta.modules.generate.main import Generation
-    from siesta.modules.index.main import Indexing
+    from siesta.modules.generation.main import Generation
+    from siesta.modules.indexing.main import Indexing
 
     storage = get_storage_manager()
     storage.ensure_namespace(NAMESPACE)
@@ -290,8 +290,8 @@ def test_generate_from_uploaded_file(generation):
 
 
 def test_generate_from_specification_and_download(generation):
-    from siesta.modules.index.config import IndexConfig
-    from siesta.modules.index.runner import IndexRun
+    from siesta.modules.indexing.config import IndexConfig
+    from siesta.modules.indexing.runner import IndexRun
 
     result = generation.generate({
         "log_name": TARGETS[2], "storage_namespace": NAMESPACE, "seed": 3,

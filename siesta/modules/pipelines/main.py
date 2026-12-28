@@ -83,10 +83,6 @@ def _error(code: int, message: str, details: Any = None) -> JSONResponse:
 class Pipelines(SiestaModule):
     """Analytical pipelines and the watchdog."""
 
-    name = "pipelines"
-    version = "1.0.0"
-    route_prefix = "pipelines"
-
     def startup(self):
         self.store = PipelineStore(self.files)
         self.states = StateStore(self.files)
@@ -426,9 +422,9 @@ class Pipelines(SiestaModule):
     # ------------------------------------------------------------------
 
     def cli_run(self, args: Any, **kwargs: Any) -> Any:
-        """Run the pipeline definition given by ``--pipeline_config``, or the stored pipeline it names
+        """Run the pipeline definition given by ``--pipelines_config``, or the stored pipeline it names
         (``{"pipeline_id": ...}``). The watchdog does not run on the command line."""
-        config = self.cli_config(args, "pipeline_config")
+        config = self.cli_config(args)
         if "pipeline_id" in config and "nodes" not in config:
             stored = self.store.get(config["pipeline_id"])
             result = self.run_spec(spec_of(stored), stored.id, stored.version, {"type": "manual"})

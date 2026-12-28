@@ -8,7 +8,7 @@ from typing import Any, Dict
 
 from pyspark.sql import DataFrame, functions as F
 
-from siesta.modules.mine.branching import apply_branching
+from siesta.modules.mining.branching import apply_branching
 
 
 def score_constraints(constraints_df: DataFrame, trace_count: int, activity_counts: DataFrame,

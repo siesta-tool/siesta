@@ -36,9 +36,9 @@ COPY siesta/api/requirements.txt                /tmp/req/siesta/api/requirements
 COPY siesta/core/requirements.txt               /tmp/req/siesta/core/requirements.txt
 COPY siesta/storage/S3/requirements.txt         /tmp/req/siesta/storage/S3/requirements.txt
 COPY siesta/modules/analyser/requirements.txt   /tmp/req/siesta/modules/analyser/requirements.txt
-COPY siesta/modules/index/requirements.txt      /tmp/req/siesta/modules/index/requirements.txt
-COPY siesta/modules/mine/requirements.txt       /tmp/req/siesta/modules/mine/requirements.txt
-COPY siesta/modules/query/requirements.txt      /tmp/req/siesta/modules/query/requirements.txt
+COPY siesta/modules/indexing/requirements.txt      /tmp/req/siesta/modules/indexing/requirements.txt
+COPY siesta/modules/mining/requirements.txt       /tmp/req/siesta/modules/mining/requirements.txt
+COPY siesta/modules/querying/requirements.txt      /tmp/req/siesta/modules/querying/requirements.txt
 RUN find /tmp/req -name requirements.txt -printf '-r %p\n' | \
       xargs python3.12 -m pip install --no-cache-dir --prefer-binary && \
     rm -rf /tmp/req

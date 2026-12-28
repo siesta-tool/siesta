@@ -233,6 +233,9 @@ def exchanges(siesta_app):
     call("tasks_list", "GET", "/tasks/list")
     call("tasks_inspect", "GET", "/tasks/inspect", params={"pid": pid})
     call("tasks_inspect", "GET", "/tasks/inspect", expect=404, params={"pid": "no-such-task"})
+    call("tasks_logs", "GET", "/tasks/logs", params={"pid": pid})
+    call("tasks_logs", "GET", "/tasks/logs", params={"pid": pid, "since": 1, "limit": 1})
+    call("tasks_logs", "GET", "/tasks/logs", expect=404, params={"pid": "no-such-task"})
     call("tasks_retrieve", "GET", "/tasks/retrieve", params={"pid": pid, "wait": True})
     call("tasks_cancel", "POST", "/tasks/cancel", expect=409, params={"pid": pid})
 

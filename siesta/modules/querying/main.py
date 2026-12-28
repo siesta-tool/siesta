@@ -1,8 +1,8 @@
 """
 Query module: pattern queries over indexed event logs (statistics, detection and exploration).
 
-The request models are defined in ``siesta.modules.query.config`` and the query processors in
-``siesta.modules.query.processors``.
+The request models are defined in ``siesta.modules.querying.config`` and the query processors in
+``siesta.modules.querying.processors``.
 """
 import logging
 from typing import Any, Annotated, Callable, Dict
@@ -12,11 +12,11 @@ from pydantic import BaseModel, ValidationError
 
 from siesta.api.contract import DetectionResponse, ExplorationResponse, StatisticsResponse
 from siesta.core.interfaces import SiestaModule, bad_request
-from siesta.core.logger import timed
-from siesta.modules.query.config import DEFAULT_QUERY_CONFIG, QueryConfig, QueryMethodInput  # noqa: F401 (re-exported)
-from siesta.modules.query.processors.detection_query import process_detection_query
-from siesta.modules.query.processors.exploration_query import process_exploration_query
-from siesta.modules.query.processors.stats_query import process_stats_query
+from siesta.core.timing import timed
+from siesta.modules.querying.config import DEFAULT_QUERY_CONFIG, QueryConfig, QueryMethodInput  # noqa: F401 (re-exported)
+from siesta.modules.querying.processors.detection_query import process_detection_query
+from siesta.modules.querying.processors.exploration_query import process_exploration_query
+from siesta.modules.querying.processors.stats_query import process_stats_query
 
 logger = logging.getLogger(__name__)
 
@@ -31,12 +31,8 @@ METHODS: Dict[str, tuple[Callable, str]] = {
 class Querying(SiestaModule):
     """Execution of pattern queries over indexed event logs."""
 
-    name = "executor"
-    version = "1.0.0"
-    route_prefix = "querying"
-
     def startup(self):
-        logger.info(f"{self.name} v{self.version} initialized.")
+        logger.info(f"{self.name} initialized.")
 
     def register_routes(self) -> SiestaModule.ApiRoutes:
         return {
@@ -75,9 +71,9 @@ class Querying(SiestaModule):
     # ------------------------------------------------------------------
 
     def cli_run(self, args: Any, **kwargs: Any) -> Any:
-        """Execute the query described in the file given by ``--query_config``."""
+        """Execute the query described in the file given by ``--querying_config``."""
         logger.info(f"{self.name} is running with args: {args} and kwargs: {kwargs}")
-        config = self.cli_config(args, "query_config")
+        config = self.cli_config(args, former_flag="query_config")
         method = str(config.get("method") or "").lower()
         if method not in METHODS:
             raise ValueError(f"Unknown query method '{config.get('method')}'. Use one of: {', '.join(METHODS)}.")

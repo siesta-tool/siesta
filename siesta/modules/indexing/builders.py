@@ -15,10 +15,10 @@ from siesta.core.sparkManager import get_spark_session
 from siesta.core.storageFactory import get_storage_manager
 from siesta.model.DataModel import Event, EventConfig
 from siesta.model.StorageModel import MetaData
-from siesta.modules.index.parsers import SEQUENCE_STEP, process_events_batch, process_event_log
+from siesta.modules.indexing.parsers import SEQUENCE_STEP, process_events_batch, process_event_log
 from pyspark.sql.functions import col, from_json
 from pyspark.sql.streaming.query import StreamingQuery
-from siesta.modules.index.computations import extract_last_checked_and_all_pairs, extract_counts
+from siesta.modules.indexing.computations import extract_last_checked_and_all_pairs, extract_counts
 from pyspark.sql.functions import min
 import logging
 logger = logging.getLogger(__name__)

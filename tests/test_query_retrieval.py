@@ -26,9 +26,9 @@ import pytest
 
 pytest.importorskip("pyspark")  # The computations module imports pyspark at import time.
 
-from siesta.modules.index.computations import _calculate_pairs_stnm
-from siesta.modules.query.CEP_adapter import find_occurrences_dsl
-from siesta.modules.query.parse_seql import (
+from siesta.modules.indexing.computations import _calculate_pairs_stnm
+from siesta.modules.querying.CEP_adapter import find_occurrences_dsl
+from siesta.modules.querying.parse_seql import (
     Quantifier,
     WILDCARD,
     extract_info_pairs,

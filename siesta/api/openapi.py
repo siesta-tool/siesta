@@ -29,7 +29,7 @@ def build_spec() -> Dict[str, Any]:
     for mod_class in discover_modules():
         registered = mod_class().register_routes()
         if registered:
-            routes[mod_class.route_prefix] = registered
+            routes[mod_class.name] = registered
     return create_app({}, routes).openapi()
 
 

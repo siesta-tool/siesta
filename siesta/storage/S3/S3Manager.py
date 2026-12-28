@@ -45,7 +45,6 @@ class S3Manager(StorageManager):
     """
     
     name = "S3 Storage Manager"
-    version = "1.0.0"
     type = "s3"
 
     s3_client: boto3.Session.client

@@ -28,7 +28,7 @@ Helpers
 import socket
 import pytest
 
-from siesta.modules.query.processors.detection_query import process_detection_query
+from siesta.modules.querying.processors.detection_query import process_detection_query
 
 
 # ── Helpers ──────────────────────────────────────────────────────────

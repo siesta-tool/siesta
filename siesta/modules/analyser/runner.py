@@ -27,7 +27,7 @@ from siesta.modules.analyser.ngrams import create_network, discover_ngrams, save
 from siesta.modules.analyser.process_model import discover_process_model
 from siesta.modules.analyser.temporal_deviations import compute_temporal_deviations
 from siesta.modules.analyser.trace_labels import resolve_trace_labels
-from siesta.modules.mine.ordered import discover_ordered
+from siesta.modules.mining.ordered import discover_ordered
 
 logger = logging.getLogger(__name__)
 

@@ -362,7 +362,7 @@ class TestTraceSkippedByABatch:
         only the pairs that end in C."""
         from siesta.core.storageFactory import get_storage_manager
         from siesta.model.StorageModel import MetaData
-        from siesta.modules.index.main import Indexing
+        from siesta.modules.indexing.main import Indexing
 
         log = {"log_name": "test_preprocess_skipped", "storage_namespace": "siesta-test"}
         for i, rows in enumerate(self.BATCHES):

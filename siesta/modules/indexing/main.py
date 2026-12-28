@@ -2,8 +2,8 @@
 Indexing module: ingestion of event logs into the Siesta index tables.
 
 Log files are uploaded as batches and indexed sequentially, or events are consumed continuously
-from Kafka. The request model is defined in ``siesta.modules.index.config`` and the indexing
-procedure in ``siesta.modules.index.runner``.
+from Kafka. The request model is defined in ``siesta.modules.indexing.config`` and the indexing
+procedure in ``siesta.modules.indexing.runner``.
 """
 import logging
 from pathlib import Path
@@ -17,20 +17,16 @@ from siesta.core.interfaces import SiestaModule, bad_request
 from siesta.core.sparkManager import get_spark_session
 from siesta.core.taskManager import log_lock
 from siesta.model.StorageModel import MetaData
-from siesta.modules.index.builders import UPLOAD_STEP
-from siesta.modules.index.config import DEFAULT_INDEX_CONFIG, IndexConfig  # noqa: F401 (re-exported)
-from siesta.modules.index.parsers import LOG_FORMATS, batch_name, upload_log_file_object
-from siesta.modules.index.runner import IndexRun
+from siesta.modules.indexing.builders import UPLOAD_STEP
+from siesta.modules.indexing.config import DEFAULT_INDEX_CONFIG, IndexConfig  # noqa: F401 (re-exported)
+from siesta.modules.indexing.parsers import LOG_FORMATS, batch_name, upload_log_file_object
+from siesta.modules.indexing.runner import IndexRun
 
 logger = logging.getLogger(__name__)
 
 
 class Indexing(SiestaModule):
     """Indexing of event logs from uploaded files, local files or Kafka streams."""
-
-    name = "indexer"
-    version = "2.0.0"
-    route_prefix = "indexing"
 
     def register_routes(self) -> SiestaModule.ApiRoutes | None:
         return {
@@ -242,7 +238,7 @@ class Indexing(SiestaModule):
         blocks until they terminate.
         """
         logger.info(f"{self.name} is running with args: {args} and kwargs: {kwargs}")
-        user_config = self.cli_config(args, "index_config", required=False)
+        user_config = self.cli_config(args, required=False, former_flag="index_config")
         run = self.runner(user_config)
 
         if not run.config["enable_streaming"] and not user_config.get("log_path"):

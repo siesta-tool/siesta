@@ -15,8 +15,8 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 
-from siesta.modules.generate.distributions import js_divergence, ks_statistic
-from siesta.modules.generate.profile import LogProfile
+from siesta.modules.generation.distributions import js_divergence, ks_statistic
+from siesta.modules.generation.profile import LogProfile
 
 
 def evaluate(traces: list[tuple], events: pd.DataFrame, profile: LogProfile, rng: np.random.Generator) -> dict:

@@ -5,8 +5,8 @@ Generation module: synthetic event logs.
 uploaded) or from a specification, and stores it as an uploaded file of a new log; the file is
 indexed with ``/indexing/run`` like any upload, or at once with ``index``.
 ``GET /generation/download`` serves an uploaded file of a log, such as a generated one. The
-request model is defined in ``siesta.modules.generate.config`` and a run in
-``siesta.modules.generate.runner``.
+request model is defined in ``siesta.modules.generation.config`` and a run in
+``siesta.modules.generation.runner``.
 """
 import logging
 from pathlib import Path
@@ -18,8 +18,8 @@ from pydantic import ValidationError
 from siesta.api.contract import GenerationResponse
 from siesta.core.interfaces import SiestaModule, bad_request
 from siesta.model.StorageModel import MetaData
-from siesta.modules.generate.config import GenerationConfig
-from siesta.modules.generate.runner import GenerationRun
+from siesta.modules.generation.config import GenerationConfig
+from siesta.modules.generation.runner import GenerationRun
 
 logger = logging.getLogger(__name__)
 
@@ -98,10 +98,6 @@ _EXAMPLES = {
 
 class Generation(SiestaModule):
     """Generation of synthetic event logs."""
-
-    name = "generator"
-    version = "1.0.0"
-    route_prefix = "generation"
 
     def register_routes(self) -> SiestaModule.ApiRoutes | None:
         return {
@@ -208,6 +204,6 @@ class Generation(SiestaModule):
     def cli_run(self, args: Any, **kwargs: Any) -> Any:
         """Generate a log with the configuration given by ``--generation_config``."""
         logger.info(f"{self.name} is running with args: {args}")
-        result = self.generate(self.cli_config(args, "generation_config"))
+        result = self.generate(self.cli_config(args))
         logger.info(result.get("message"))
         return result

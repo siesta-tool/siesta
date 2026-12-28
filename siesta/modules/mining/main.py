@@ -1,8 +1,8 @@
 """
 Mining module: incremental discovery of declarative constraints from indexed event logs.
 
-The request model is defined in ``siesta.modules.mine.config`` and the mining procedure in
-``siesta.modules.mine.runner``.
+The request model is defined in ``siesta.modules.mining.config`` and the mining procedure in
+``siesta.modules.mining.runner``.
 """
 import logging
 import time
@@ -15,18 +15,14 @@ from pydantic import ValidationError
 from siesta.api.contract import MiningResponse
 from siesta.core.interfaces import SiestaModule, bad_request
 from siesta.core.taskManager import log_lock
-from siesta.modules.mine.config import DEFAULT_MINING_CONFIG, MiningConfig  # noqa: F401 (re-exported)
-from siesta.modules.mine.runner import MiningRun, stream_results
+from siesta.modules.mining.config import DEFAULT_MINING_CONFIG, MiningConfig  # noqa: F401 (re-exported)
+from siesta.modules.mining.runner import MiningRun, stream_results
 
 logger = logging.getLogger(__name__)
 
 
 class Mining(SiestaModule):
     """Declarative constraint mining over indexed event logs."""
-
-    name = "miner"
-    version = "1.0.0"
-    route_prefix = "mining"
 
     def register_routes(self) -> SiestaModule.ApiRoutes | None:
         return {"run": ("POST", self.api_run, {"response": MiningResponse})}
@@ -95,7 +91,7 @@ class Mining(SiestaModule):
             The path of the result CSV, exported to ``output_path`` if configured.
         """
         logger.info(f"{self.name} is running with args: {args} and kwargs: {kwargs}")
-        config = self.merge_config(MiningConfig, self.cli_config(args, "mining_config"))
+        config = self.merge_config(MiningConfig, self.cli_config(args))
         self.require_log(config)
         self.storage.initialize_db(config)
         path, _ = self._mine(config)

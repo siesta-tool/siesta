@@ -23,15 +23,15 @@ logger = logging.getLogger(__name__)
 class SiestaModule(ABC):
     """Base class of the Siesta modules.
 
-    Subclasses placed in ``siesta.modules.<name>.main`` are discovered at startup. Example::
+    Subclasses placed in ``siesta.modules.<name>.main`` are discovered at startup. ``<name>``, the
+    name of the package, is the name of the module: its URLs are ``/<name>/<endpoint>``, its
+    command-line name is ``<name>``, and its key in ``module_defaults`` is ``<name>``. Example, in
+    ``siesta/modules/preprocessing/main.py``::
 
-        class PreprocessorModule(SiestaModule):
-            name = "preprocessor"
-            route_prefix = "preprocessing"
-
+        class Preprocessing(SiestaModule):
             def register_routes(self):
                 return {
-                    "preprocess": ("POST", self.preprocess_endpoint),
+                    "preprocess": ("POST", self.preprocess_endpoint),   # POST /preprocessing/preprocess
                 }
 
     Each API request is executed as a task (see ``siesta.core.taskManager``). A single module
@@ -53,14 +53,12 @@ class SiestaModule(ABC):
         errors      For endpoints not executed as tasks: the HTTP statuses of failures, with their
                     meaning, e.g. ``{404: "There is no such task"}``.
 
-    The operation id of an endpoint in the OpenAPI document is ``<route_prefix>_<endpoint>``.
+    The operation id of an endpoint in the OpenAPI document is ``<name>_<endpoint>``.
     Any change to the routes or their responses changes the API contract (see
     ``siesta.api.contract``).
     """
 
-    name: ClassVar[str] = "Unnamed Module"     # Identifier used on the command line and in module_defaults.
-    version: ClassVar[str] = "unversioned"
-    route_prefix: ClassVar[str] = ""           # URLs take the form /<route_prefix>/<endpoint>; defaults to the lowercase class name.
+    name: ClassVar[str]                        # The package name (set automatically, see above).
     cli_as_task: ClassVar[bool] = True         # Whether command-line runs are recorded as tasks.
     needs_spark: ClassVar[bool] = True         # Whether command-line runs require Spark and storage.
 
@@ -70,8 +68,13 @@ class SiestaModule(ABC):
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        if not cls.__dict__.get("route_prefix"):
-            cls.route_prefix = cls.__name__.lower()
+        package = cls.__module__.split(".")
+        if package[:2] == ["siesta", "modules"] and len(package) > 2:
+            if "name" in cls.__dict__ and cls.__dict__["name"] != package[2]:
+                raise TypeError(f"{cls.__name__}: the name of a module is the name of its package, '{package[2]}'.")
+            cls.name = package[2]
+        elif "name" not in cls.__dict__:
+            cls.name = cls.__name__.lower()  # A module defined elsewhere, e.g. in a test.
 
     def register_routes(self) -> ApiRoutes | None:
         """Return the API routes of the module, keyed by endpoint name, or ``None`` for none."""
@@ -145,13 +148,13 @@ class SiestaModule(ABC):
         configured = {k: v for k, v in configured.items() if k in model.model_fields}
         return model.model_validate({**configured, **given}).model_dump()
 
-    def cli_config(self, args: Any, flag: str, required: bool = True) -> Dict[str, Any]:
-        """Read the JSON configuration file passed on the command line as ``--<flag> <path>``.
+    def cli_config(self, args: Any, required: bool = True, former_flag: str | None = None) -> Dict[str, Any]:
+        """Read the JSON configuration file passed on the command line as ``--<name>_config <path>``.
 
         Args:
             args: The command-line arguments of the module.
-            flag: The option name, without leading dashes.
             required: Whether the option must be present.
+            former_flag: A former name of the option, still accepted with a warning.
 
         Returns:
             The parsed configuration, or an empty dictionary if the option is absent and not
@@ -161,9 +164,16 @@ class SiestaModule(ABC):
             RuntimeError: If a required option is absent.
             FileNotFoundError: If the file does not exist.
         """
+        flag = f"{self.name}_config"
         parser = argparse.ArgumentParser(description=f"Siesta {self.name} module")
         parser.add_argument(f"--{flag}", type=str, help="Path to configuration JSON file", required=False)
-        path = getattr(parser.parse_known_args(args)[0], flag)
+        if former_flag:
+            parser.add_argument(f"--{former_flag}", type=str, help=argparse.SUPPRESS, required=False)
+        parsed = parser.parse_known_args(args)[0]
+        path = getattr(parsed, flag)
+        if not path and former_flag and getattr(parsed, former_flag):
+            logger.warning(f"--{former_flag} is deprecated; use --{flag}.")
+            path = getattr(parsed, former_flag)
         if not path:
             if required:
                 raise RuntimeError(f"Config not provided. Use --{flag} <path>")
@@ -254,7 +264,6 @@ class StorageManager(ABC):
     """
 
     name: ClassVar[str] = "Unnamed Storage Manager"
-    version: ClassVar[str] = "unversioned"
     type: ClassVar[str] = "generic"
     
     @abstractmethod

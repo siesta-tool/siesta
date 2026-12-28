@@ -13,7 +13,7 @@ import pytest
 
 from siesta.core.storageFactory import get_storage_manager
 from siesta.model.StorageModel import MetaData
-from siesta.modules.index.computations import _calculate_pairs_stnm
+from siesta.modules.indexing.computations import _calculate_pairs_stnm
 from test_indexing_recovery import NAMESPACE, _index_file, _state
 
 

@@ -1463,391 +1463,6 @@
         }
       }
     },
-    "/querying/statistics": {
-      "post": {
-        "tags": [
-          "querying"
-        ],
-        "summary": "Api Statistics",
-        "description": "Return the stored statistics of the activity pairs of a pattern.\n\nSplits the pattern into its consecutive activity pairs and returns, in `pairs`, the\ncompletions and durations of each pair from the pre-built count table. Pairs that do not\noccur in the log are omitted.\n\n**Request body (`QueryConfig`):**\n- `log_name` *(str, default: `\"example_log\"`)* - name of the indexed log.\n- `storage_namespace` *(str, default: `\"siesta\"`)* - storage namespace.\n- `query.pattern` *(str)* - pattern string, e.g. `\"A B\"` or `\"A B C\"`.",
-        "operationId": "querying_statistics",
-        "parameters": [
-          {
-            "name": "Prefer",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`",
-              "title": "Prefer"
-            },
-            "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/QueryConfig"
-              },
-              "examples": {
-                "pair_support": {
-                  "summary": "Support for a directly-follows pair",
-                  "value": {
-                    "log_name": "example_log",
-                    "query": {
-                      "pattern": "A B"
-                    },
-                    "support_threshold": 0.0
-                  }
-                },
-                "chain_support": {
-                  "summary": "Support for a longer chain",
-                  "value": {
-                    "log_name": "example_log",
-                    "query": {
-                      "pattern": "A B C"
-                    },
-                    "support_threshold": 0.05
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Returned immediately with the task pid in the header; the body is sent once the task has finished. A failure is reported in the body as an `ErrorResponse`, whose `code` is 400 or higher; the HTTP status stays 200. Send `Prefer: respond-async` to get the actual status and media type from `/tasks/retrieve` instead.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {},
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/components/schemas/StatisticsResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorResponse"
-                    }
-                  ],
-                  "title": "Response 200 Querying Statistics"
-                }
-              }
-            },
-            "headers": {
-              "X-Siesta-PID": {
-                "description": "Pid of the task executing this request (see `/tasks`)",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "202": {
-            "description": "With `Prefer: respond-async`: the task was accepted. Its result, with the actual status and media type, is served by the `Location` (`/tasks/retrieve`; add `wait=true` to wait for it).",
-            "headers": {
-              "X-Siesta-PID": {
-                "description": "Pid of the task executing this request (see `/tasks`)",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "Location": {
-                "description": "URL of the result",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskAcceptedResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/querying/detection": {
-      "post": {
-        "tags": [
-          "querying"
-        ],
-        "summary": "Api Detection",
-        "description": "Retrieve all traces that satisfy a temporal or positional pattern.\n\nEvaluates the pattern against the sequence index and returns matching\ntrace IDs together with the matched positions and the pattern's support, i.e.\nthe fraction of the log's traces that match it.\n\n**Request body (`QueryConfig`):**\n- `log_name` *(str, default: `\"example_log\"`)* - name of the indexed log.\n- `storage_namespace` *(str, default: `\"siesta\"`)* - storage namespace.\n- `query.pattern` *(str)* - pattern to detect, e.g. `\"A B* C\"` or `\"A[pos=$1]+ B[pos=$1+5]\"`.\n- `support_threshold` *(float [0,1], default: `0.0`)* - minimum support of the pattern; below it, no traces are returned.",
-        "operationId": "querying_detection",
-        "parameters": [
-          {
-            "name": "Prefer",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`",
-              "title": "Prefer"
-            },
-            "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/QueryConfig"
-              },
-              "examples": {
-                "simple_sequence": {
-                  "summary": "Detect traces containing A directly followed by B",
-                  "value": {
-                    "log_name": "example_log",
-                    "query": {
-                      "pattern": "A B"
-                    },
-                    "support_threshold": 0.0
-                  }
-                },
-                "with_quantifiers": {
-                  "summary": "Detect traces with positional constraints",
-                  "value": {
-                    "log_name": "example_log",
-                    "query": {
-                      "pattern": "A B* C"
-                    },
-                    "support_threshold": 0.1
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Returned immediately with the task pid in the header; the body is sent once the task has finished. A failure is reported in the body as an `ErrorResponse`, whose `code` is 400 or higher; the HTTP status stays 200. Send `Prefer: respond-async` to get the actual status and media type from `/tasks/retrieve` instead.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {},
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/components/schemas/DetectionResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorResponse"
-                    }
-                  ],
-                  "title": "Response 200 Querying Detection"
-                }
-              }
-            },
-            "headers": {
-              "X-Siesta-PID": {
-                "description": "Pid of the task executing this request (see `/tasks`)",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "202": {
-            "description": "With `Prefer: respond-async`: the task was accepted. Its result, with the actual status and media type, is served by the `Location` (`/tasks/retrieve`; add `wait=true` to wait for it).",
-            "headers": {
-              "X-Siesta-PID": {
-                "description": "Pid of the task executing this request (see `/tasks`)",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "Location": {
-                "description": "URL of the result",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskAcceptedResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/querying/exploration": {
-      "post": {
-        "tags": [
-          "querying"
-        ],
-        "summary": "Api Exploration",
-        "description": "Find the most likely activity continuations after a partial pattern.\n\nEvaluates which activities most commonly follow the given prefix pattern\nand ranks them by support. Three modes trade accuracy for speed.\n\n**Request body (`QueryConfig`):**\n- `log_name` *(str, default: `\"example_log\"`)* - name of the indexed log.\n- `storage_namespace` *(str, default: `\"siesta\"`)* - storage namespace.\n- `query.pattern` *(str)* - prefix pattern to continue from, e.g. `\"A B\"`.\n- `query.explore_mode` *(str, default: `\"accurate\"`)* - `\"accurate\"` (full index scan), `\"fast\"` (count table only; support is an upper bound), or `\"hybrid\"` (fast pre-filter + accurate top-k).\n- `query.explore_k` *(int, default: `10`)* - number of candidates to evaluate accurately in `\"hybrid\"` mode (`0` = pure fast mode).\n- `support_threshold` *(float [0,1], default: `0.0`)* - minimum support fraction to include a continuation.",
-        "operationId": "querying_exploration",
-        "parameters": [
-          {
-            "name": "Prefer",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`",
-              "title": "Prefer"
-            },
-            "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/QueryConfig"
-              },
-              "examples": {
-                "accurate": {
-                  "summary": "Accurate exploration after a prefix",
-                  "value": {
-                    "log_name": "example_log",
-                    "query": {
-                      "pattern": "A B",
-                      "explore_mode": "accurate"
-                    }
-                  }
-                },
-                "hybrid": {
-                  "summary": "Hybrid exploration with candidate cap",
-                  "value": {
-                    "log_name": "example_log",
-                    "query": {
-                      "pattern": "A",
-                      "explore_mode": "hybrid",
-                      "explore_k": 5
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Returned immediately with the task pid in the header; the body is sent once the task has finished. A failure is reported in the body as an `ErrorResponse`, whose `code` is 400 or higher; the HTTP status stays 200. Send `Prefer: respond-async` to get the actual status and media type from `/tasks/retrieve` instead.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {},
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ExplorationResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorResponse"
-                    }
-                  ],
-                  "title": "Response 200 Querying Exploration"
-                }
-              }
-            },
-            "headers": {
-              "X-Siesta-PID": {
-                "description": "Pid of the task executing this request (see `/tasks`)",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "202": {
-            "description": "With `Prefer: respond-async`: the task was accepted. Its result, with the actual status and media type, is served by the `Location` (`/tasks/retrieve`; add `wait=true` to wait for it).",
-            "headers": {
-              "X-Siesta-PID": {
-                "description": "Pid of the task executing this request (see `/tasks`)",
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "Location": {
-                "description": "URL of the result",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskAcceptedResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/generation/run": {
       "post": {
         "tags": [
@@ -4804,6 +4419,391 @@
         }
       }
     },
+    "/querying/statistics": {
+      "post": {
+        "tags": [
+          "querying"
+        ],
+        "summary": "Api Statistics",
+        "description": "Return the stored statistics of the activity pairs of a pattern.\n\nSplits the pattern into its consecutive activity pairs and returns, in `pairs`, the\ncompletions and durations of each pair from the pre-built count table. Pairs that do not\noccur in the log are omitted.\n\n**Request body (`QueryConfig`):**\n- `log_name` *(str, default: `\"example_log\"`)* - name of the indexed log.\n- `storage_namespace` *(str, default: `\"siesta\"`)* - storage namespace.\n- `query.pattern` *(str)* - pattern string, e.g. `\"A B\"` or `\"A B C\"`.",
+        "operationId": "querying_statistics",
+        "parameters": [
+          {
+            "name": "Prefer",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`",
+              "title": "Prefer"
+            },
+            "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueryConfig"
+              },
+              "examples": {
+                "pair_support": {
+                  "summary": "Support for a directly-follows pair",
+                  "value": {
+                    "log_name": "example_log",
+                    "query": {
+                      "pattern": "A B"
+                    },
+                    "support_threshold": 0.0
+                  }
+                },
+                "chain_support": {
+                  "summary": "Support for a longer chain",
+                  "value": {
+                    "log_name": "example_log",
+                    "query": {
+                      "pattern": "A B C"
+                    },
+                    "support_threshold": 0.05
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Returned immediately with the task pid in the header; the body is sent once the task has finished. A failure is reported in the body as an `ErrorResponse`, whose `code` is 400 or higher; the HTTP status stays 200. Send `Prefer: respond-async` to get the actual status and media type from `/tasks/retrieve` instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {},
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StatisticsResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ],
+                  "title": "Response 200 Querying Statistics"
+                }
+              }
+            },
+            "headers": {
+              "X-Siesta-PID": {
+                "description": "Pid of the task executing this request (see `/tasks`)",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "With `Prefer: respond-async`: the task was accepted. Its result, with the actual status and media type, is served by the `Location` (`/tasks/retrieve`; add `wait=true` to wait for it).",
+            "headers": {
+              "X-Siesta-PID": {
+                "description": "Pid of the task executing this request (see `/tasks`)",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "URL of the result",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskAcceptedResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/querying/detection": {
+      "post": {
+        "tags": [
+          "querying"
+        ],
+        "summary": "Api Detection",
+        "description": "Retrieve all traces that satisfy a temporal or positional pattern.\n\nEvaluates the pattern against the sequence index and returns matching\ntrace IDs together with the matched positions and the pattern's support, i.e.\nthe fraction of the log's traces that match it.\n\n**Request body (`QueryConfig`):**\n- `log_name` *(str, default: `\"example_log\"`)* - name of the indexed log.\n- `storage_namespace` *(str, default: `\"siesta\"`)* - storage namespace.\n- `query.pattern` *(str)* - pattern to detect, e.g. `\"A B* C\"` or `\"A[pos=$1]+ B[pos=$1+5]\"`.\n- `support_threshold` *(float [0,1], default: `0.0`)* - minimum support of the pattern; below it, no traces are returned.",
+        "operationId": "querying_detection",
+        "parameters": [
+          {
+            "name": "Prefer",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`",
+              "title": "Prefer"
+            },
+            "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueryConfig"
+              },
+              "examples": {
+                "simple_sequence": {
+                  "summary": "Detect traces containing A directly followed by B",
+                  "value": {
+                    "log_name": "example_log",
+                    "query": {
+                      "pattern": "A B"
+                    },
+                    "support_threshold": 0.0
+                  }
+                },
+                "with_quantifiers": {
+                  "summary": "Detect traces with positional constraints",
+                  "value": {
+                    "log_name": "example_log",
+                    "query": {
+                      "pattern": "A B* C"
+                    },
+                    "support_threshold": 0.1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Returned immediately with the task pid in the header; the body is sent once the task has finished. A failure is reported in the body as an `ErrorResponse`, whose `code` is 400 or higher; the HTTP status stays 200. Send `Prefer: respond-async` to get the actual status and media type from `/tasks/retrieve` instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {},
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DetectionResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ],
+                  "title": "Response 200 Querying Detection"
+                }
+              }
+            },
+            "headers": {
+              "X-Siesta-PID": {
+                "description": "Pid of the task executing this request (see `/tasks`)",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "With `Prefer: respond-async`: the task was accepted. Its result, with the actual status and media type, is served by the `Location` (`/tasks/retrieve`; add `wait=true` to wait for it).",
+            "headers": {
+              "X-Siesta-PID": {
+                "description": "Pid of the task executing this request (see `/tasks`)",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "URL of the result",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskAcceptedResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/querying/exploration": {
+      "post": {
+        "tags": [
+          "querying"
+        ],
+        "summary": "Api Exploration",
+        "description": "Find the most likely activity continuations after a partial pattern.\n\nEvaluates which activities most commonly follow the given prefix pattern\nand ranks them by support. Three modes trade accuracy for speed.\n\n**Request body (`QueryConfig`):**\n- `log_name` *(str, default: `\"example_log\"`)* - name of the indexed log.\n- `storage_namespace` *(str, default: `\"siesta\"`)* - storage namespace.\n- `query.pattern` *(str)* - prefix pattern to continue from, e.g. `\"A B\"`.\n- `query.explore_mode` *(str, default: `\"accurate\"`)* - `\"accurate\"` (full index scan), `\"fast\"` (count table only; support is an upper bound), or `\"hybrid\"` (fast pre-filter + accurate top-k).\n- `query.explore_k` *(int, default: `10`)* - number of candidates to evaluate accurately in `\"hybrid\"` mode (`0` = pure fast mode).\n- `support_threshold` *(float [0,1], default: `0.0`)* - minimum support fraction to include a continuation.",
+        "operationId": "querying_exploration",
+        "parameters": [
+          {
+            "name": "Prefer",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`",
+              "title": "Prefer"
+            },
+            "description": "`respond-async` to receive 202 at once and fetch the result from `/tasks/retrieve`"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueryConfig"
+              },
+              "examples": {
+                "accurate": {
+                  "summary": "Accurate exploration after a prefix",
+                  "value": {
+                    "log_name": "example_log",
+                    "query": {
+                      "pattern": "A B",
+                      "explore_mode": "accurate"
+                    }
+                  }
+                },
+                "hybrid": {
+                  "summary": "Hybrid exploration with candidate cap",
+                  "value": {
+                    "log_name": "example_log",
+                    "query": {
+                      "pattern": "A",
+                      "explore_mode": "hybrid",
+                      "explore_k": 5
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Returned immediately with the task pid in the header; the body is sent once the task has finished. A failure is reported in the body as an `ErrorResponse`, whose `code` is 400 or higher; the HTTP status stays 200. Send `Prefer: respond-async` to get the actual status and media type from `/tasks/retrieve` instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {},
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExplorationResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ],
+                  "title": "Response 200 Querying Exploration"
+                }
+              }
+            },
+            "headers": {
+              "X-Siesta-PID": {
+                "description": "Pid of the task executing this request (see `/tasks`)",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "With `Prefer: respond-async`: the task was accepted. Its result, with the actual status and media type, is served by the `Location` (`/tasks/retrieve`; add `wait=true` to wait for it).",
+            "headers": {
+              "X-Siesta-PID": {
+                "description": "Pid of the task executing this request (see `/tasks`)",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "URL of the result",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskAcceptedResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/config": {
       "get": {
         "tags": [
@@ -4952,7 +4952,7 @@
                   "summary": "Change the default request values of a module",
                   "value": {
                     "module_defaults": {
-                      "miner": {
+                      "mining": {
                         "support_threshold": 0.1
                       }
                     }
@@ -5492,6 +5492,89 @@
           },
           "410": {
             "description": "The result of the task was deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tasks/logs": {
+      "get": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Api Logs",
+        "description": "Read the log of a task: what it reported while it ran, also while it is still running.\n\nEach line has its `time`, `level`, the `logger` that wrote it, the `message` and, for errors,\nthe `exception`. To follow a running task, repeat the request with `since` set to the `next`\nof the previous response, until `state` is no longer `queued` or `running`. The log is\ndeleted with the task, and capped at 5 MiB.\n\n**Query params:**\n- `pid` *(str)* - process id of the task. **Required.**\n- `since` *(int, default: `0`)* - number of lines already read.\n- `limit` *(int, default: `1000`)* - most lines to return.",
+        "operationId": "tasks_logs",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Process id of the task",
+              "title": "Pid"
+            },
+            "description": "Process id of the task"
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Number of lines already read: `next` of the previous request",
+              "default": 0,
+              "title": "Since"
+            },
+            "description": "Number of lines already read: `next` of the previous request"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 10000,
+              "minimum": 1,
+              "description": "Most lines to return",
+              "default": 1000,
+              "title": "Limit"
+            },
+            "description": "Most lines to return"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Tasks Logs",
+                  "$ref": "#/components/schemas/TaskLogsResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such task",
             "content": {
               "application/json": {
                 "schema": {
@@ -10568,6 +10651,110 @@
           "tasks"
         ],
         "title": "TaskListResponse"
+      },
+      "TaskLogLine": {
+        "properties": {
+          "time": {
+            "type": "string",
+            "title": "Time",
+            "description": "ISO 8601 timestamp (UTC)"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "DEBUG",
+              "INFO",
+              "WARNING",
+              "ERROR",
+              "CRITICAL"
+            ],
+            "title": "Level"
+          },
+          "logger": {
+            "type": "string",
+            "title": "Logger",
+            "description": "Where it was logged, e.g. \"siesta.modules.mining.runner\""
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "exception": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exception",
+            "description": "Traceback of an error"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "time",
+          "level",
+          "logger",
+          "message"
+        ],
+        "title": "TaskLogLine"
+      },
+      "TaskLogsResponse": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "pid": {
+            "type": "string",
+            "title": "Pid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled",
+              "interrupted"
+            ],
+            "title": "State",
+            "description": "State of the task: while it is queued or running, more lines may follow"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/TaskLogLine"
+            },
+            "type": "array",
+            "title": "Lines",
+            "description": "Log lines from line `since` on, oldest first"
+          },
+          "next": {
+            "type": "integer",
+            "title": "Next",
+            "description": "`since` of the next request, to read only the lines that follow"
+          },
+          "more": {
+            "type": "boolean",
+            "title": "More",
+            "description": "Whether further lines were left out because of `limit`"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "pid",
+          "state",
+          "lines",
+          "next",
+          "more"
+        ],
+        "title": "TaskLogsResponse"
       },
       "TaskManagerStatus": {
         "properties": {

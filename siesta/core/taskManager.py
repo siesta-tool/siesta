@@ -2,9 +2,9 @@
 Asynchronous execution of requests as tasks.
 
 A task runs independently of the HTTP connection or terminal session that submitted it. Each
-task is identified by a pid. Its record (``<pid>.json``) and its stored response
-(``<pid>.result``) are kept in ``task_dir``, where they are also accessible to other Siesta
-processes and to subsequent runs.
+task is identified by a pid. Its record (``<pid>.json``), its stored response (``<pid>.result``)
+and its log (``<pid>.log``, see ``siesta.core.taskLogs``) are kept in ``task_dir``, where they
+are also accessible to other Siesta processes and to subsequent runs.
 
 The number of concurrently running tasks is bounded. Further tasks remain queued until a slot
 becomes available. Execution can be paused, for example while the system manager recreates the
@@ -21,6 +21,7 @@ import threading
 import uuid
 from concurrent.futures import Future
 from contextlib import contextmanager
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterator
 
@@ -400,12 +401,50 @@ class TaskManager:
         except FileNotFoundError:
             return None
 
+    def log_path(self, pid: str) -> Path:
+        """The log file of a task: one JSON object per line (see ``siesta.core.taskLogs``)."""
+        return self.dir / f"{pid}.log"
+
+    def read_log(self, pid: str, since: int = 0, limit: int = 1000) -> Dict[str, Any] | None:
+        """Read the log of a task from line ``since`` on.
+
+        Args:
+            pid: The task.
+            since: The number of lines already read.
+            limit: The most lines to return.
+
+        Returns:
+            ``{"pid", "state", "lines", "next", "more"}``, where ``next`` is the ``since`` of the
+            following read and ``more`` tells whether further lines were left out because of
+            ``limit``; or ``None`` if there is no such task.
+        """
+        record = self.get(pid)
+        if record is None:
+            return None
+        lines: list[Dict[str, Any]] = []
+        position, more = 0, False
+        try:
+            with open(self.log_path(pid)) as f:
+                for line in f:
+                    if not line.endswith("\n"):
+                        break  # A line being written.
+                    if position >= since:
+                        if len(lines) == limit:
+                            more = True
+                            break
+                        lines.append(json.loads(line))
+                    position += 1
+        except FileNotFoundError:
+            pass
+        return {"pid": pid, "state": record["state"], "lines": lines, "next": since + len(lines), "more": more}
+
     def _evict(self) -> None:
         """Delete the oldest finished tasks beyond ``history``, with their results and files."""
         finished = [r for r in self.list() if r["state"] not in ACTIVE_STATES]
         for record in finished[self.history:]:
             (self.dir / f"{record['pid']}.json").unlink(missing_ok=True)
             (self.dir / f"{record['pid']}.result").unlink(missing_ok=True)
+            self.log_path(record["pid"]).unlink(missing_ok=True)
             self.files.remove_task(record["pid"])
 
     # Each process holds an exclusive lock on its own lock file for its entire lifetime. The

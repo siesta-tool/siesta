@@ -16,9 +16,9 @@ import pytest
 
 from siesta.core.storageFactory import get_storage_manager
 from siesta.model.StorageModel import MetaData
-from siesta.modules.index.main import IndexConfig, Indexing
-from siesta.modules.query.processors.detection_query import process_detection_query
-from siesta.modules.query.processors.stats_query import process_stats_query
+from siesta.modules.indexing.main import IndexConfig, Indexing
+from siesta.modules.querying.processors.detection_query import process_detection_query
+from siesta.modules.querying.processors.stats_query import process_stats_query
 
 KAFKA_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 NAMESPACE = "siesta-test"

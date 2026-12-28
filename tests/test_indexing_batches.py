@@ -16,9 +16,9 @@ from fastapi import UploadFile
 import siesta.core.taskManager as TaskManager
 from siesta.core.storageFactory import get_storage_manager
 from siesta.model.StorageModel import MetaData
-from siesta.modules.index.main import IndexConfig, Indexing
+from siesta.modules.indexing.main import IndexConfig, Indexing
 from siesta.modules.manager.main import Manager
-from siesta.modules.mine.main import Mining, MiningConfig
+from siesta.modules.mining.main import Mining, MiningConfig
 from test_indexing_recovery import (
     MAPPING, NAMESPACE, Crash, _assert_same, _batch, _crash_after, _index_file, _state,
 )

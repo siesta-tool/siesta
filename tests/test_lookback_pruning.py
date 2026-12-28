@@ -1,12 +1,12 @@
 """
 Tests for the pruning of last-checked entries by the lookback window
-(siesta.modules.index.computations.update_last_checked).
+(siesta.modules.indexing.computations.update_last_checked).
 
 Requires MinIO at localhost:9000, because the session fixture starts Siesta.
 """
 from siesta.core.sparkManager import get_spark_session
 from siesta.model.DataModel import Last_Checked_table_schema
-from siesta.modules.index.computations import _parse_lookback, update_last_checked
+from siesta.modules.indexing.computations import _parse_lookback, update_last_checked
 
 DAY = 24 * 60 * 60
 

@@ -18,7 +18,7 @@ from confluent_kafka import Producer
 # from any working directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from siesta.core.config import DEFAULT_SYSTEM_CONFIG
-from siesta.modules.index.config import DEFAULT_INDEX_CONFIG
+from siesta.modules.indexing.config import DEFAULT_INDEX_CONFIG
 DEFAULT_SYSTEM_CONFIG = DEFAULT_SYSTEM_CONFIG | DEFAULT_INDEX_CONFIG
 
 def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:

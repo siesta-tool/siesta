@@ -43,7 +43,7 @@ for an activity set and are left null, consistent with the standalone miners.
 from typing import Dict, List, Optional, Set
 
 import pandas as pd
-from siesta.modules.mine.pandas_udf_utils import (
+from siesta.modules.mining.pandas_udf_utils import (
     sanitize_udf_output, find_chunked_output_columns,
 )
 from pyspark.sql import DataFrame, Column, functions as F

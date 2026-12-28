@@ -16,12 +16,12 @@ from pyspark.sql import DataFrame, functions as F
 from siesta.core.interfaces import SiestaModule
 from siesta.core.taskManager import release_spark_memory
 from siesta.model.StorageModel import MetaData
-from siesta.modules.mine.existential import discover_existential
-from siesta.modules.mine.negations import discover_negations
-from siesta.modules.mine.ordered import discover_ordered
-from siesta.modules.mine.positional import discover_positional
-from siesta.modules.mine.scoring import score_constraints
-from siesta.modules.mine.unordered import discover_unordered
+from siesta.modules.mining.existential import discover_existential
+from siesta.modules.mining.negations import discover_negations
+from siesta.modules.mining.ordered import discover_ordered
+from siesta.modules.mining.positional import discover_positional
+from siesta.modules.mining.scoring import score_constraints
+from siesta.modules.mining.unordered import discover_unordered
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ class MiningRun:
 
     Args:
         module: The mining module, which provides access to storage and the file manager.
-        config: The merged mining configuration (see ``siesta.modules.mine.config.MiningConfig``).
+        config: The merged mining configuration (see ``siesta.modules.mining.config.MiningConfig``).
     """
 
     def __init__(self, module: SiestaModule, config: Dict[str, Any]):

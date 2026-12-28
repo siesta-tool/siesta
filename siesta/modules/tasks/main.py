@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import Query
 from fastapi.responses import FileResponse, JSONResponse
 
-from siesta.api.contract import TaskCancelResponse, TaskListResponse, TaskResponse, TaskState
+from siesta.api.contract import TaskCancelResponse, TaskListResponse, TaskLogsResponse, TaskResponse, TaskState
 from siesta.core.interfaces import SiestaModule
 from siesta.core.taskManager import ACTIVE_STATES, get_task_manager
 
@@ -20,9 +20,6 @@ logger = logging.getLogger(__name__)
 class Tasks(SiestaModule):
     """Inspection and control of the tasks that execute the requests of other modules."""
 
-    name = "tasks"
-    version = "1.0.0"
-    route_prefix = "tasks"
     cli_as_task = False
     needs_spark = False
 
@@ -39,6 +36,8 @@ class Tasks(SiestaModule):
                 409: "The task was cancelled or interrupted and has no result",
                 410: "The result of the task was deleted",
             }}),
+            "logs": ("GET", self.api_logs, {"task": False, "response": TaskLogsResponse,
+                                            "errors": {404: "There is no such task"}}),
             "cancel": ("POST", self.api_cancel, {"task": False, "response": TaskCancelResponse, "errors": {
                 404: "There is no such task", 409: "The task has finished, or runs in another Siesta process",
             }}),
@@ -77,6 +76,29 @@ class Tasks(SiestaModule):
         if record is None:
             return _unknown(pid)
         return {"code": 200, **_public(record)}
+
+    def api_logs(
+        self,
+        pid: str = Query(..., description="Process id of the task"),
+        since: int = Query(0, ge=0, description="Number of lines already read: `next` of the previous request"),
+        limit: int = Query(1000, ge=1, le=10000, description="Most lines to return"),
+    ) -> Any:
+        """Read the log of a task: what it reported while it ran, also while it is still running.
+
+        Each line has its `time`, `level`, the `logger` that wrote it, the `message` and, for errors,
+        the `exception`. To follow a running task, repeat the request with `since` set to the `next`
+        of the previous response, until `state` is no longer `queued` or `running`. The log is
+        deleted with the task, and capped at 5 MiB.
+
+        **Query params:**
+        - `pid` *(str)* - process id of the task. **Required.**
+        - `since` *(int, default: `0`)* - number of lines already read.
+        - `limit` *(int, default: `1000`)* - most lines to return.
+        """
+        log = get_task_manager().read_log(pid, since, limit)
+        if log is None:
+            return _unknown(pid)
+        return {"code": 200, **log}
 
     async def api_retrieve(
         self,
@@ -124,12 +146,13 @@ class Tasks(SiestaModule):
     # ------------------------------------------------------------------
 
     def cli_run(self, args: Any, **kwargs: Any) -> Any:
-        """List tasks, or inspect or retrieve the result of a single task."""
+        """List tasks, or inspect a single task, retrieve its result or print its log."""
         parser = argparse.ArgumentParser(description="Siesta Tasks module")
         action = parser.add_mutually_exclusive_group(required=True)
         action.add_argument("--list", action="store_true", help="List all tasks")
         action.add_argument("--inspect", metavar="PID", help="Show one task")
         action.add_argument("--retrieve", metavar="PID", help="Print the result of a task, or the path of its result file")
+        action.add_argument("--logs", metavar="PID", help="Print the log of a task")
         parsed_args, _ = parser.parse_known_args(args)
 
         manager = get_task_manager()
@@ -139,10 +162,15 @@ class Tasks(SiestaModule):
                       json.dumps(record["params"]))
             return
 
-        pid = parsed_args.inspect or parsed_args.retrieve
+        pid = parsed_args.inspect or parsed_args.retrieve or parsed_args.logs
         record = manager.get(pid)
         if record is None:
             print(f"There is no task {pid}.")
+        elif parsed_args.logs:
+            for line in manager.read_log(pid, limit=10 ** 9)["lines"]:
+                print(line["time"], f"{line['level']:<8}", f"{line['logger']}:", line["message"])
+                if line.get("exception"):
+                    print(line["exception"])
         elif parsed_args.inspect:
             print(json.dumps(_public(record), indent=2))
         else:

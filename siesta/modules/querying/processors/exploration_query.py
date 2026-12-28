@@ -8,14 +8,14 @@ accurately.
 """
 import time
 from typing import Any, Dict, Optional
-from siesta.core.logger import timed
+from siesta.core.timing import timed
 from siesta.core.sparkManager import get_spark_session
 from siesta.core.storageFactory import get_storage_manager
 from siesta.model.StorageModel import MetaData
 from pyspark.sql import DataFrame, functions as F
 from pyspark.sql.functions import col
-from siesta.modules.query.parse_seql import extract_responded_pairs, extract_siesta_pairs, split_pattern_to_list
-from siesta.modules.query.processors.detection_query import build_exact_pair_predicate, detect
+from siesta.modules.querying.parse_seql import extract_responded_pairs, extract_siesta_pairs, split_pattern_to_list
+from siesta.modules.querying.processors.detection_query import build_exact_pair_predicate, detect
 
 import logging
 logger = logging.getLogger(__name__)

@@ -15,7 +15,7 @@ Helpers:
     run(pattern, *events): Returns the result of find_occurrences_dsl (returnAll=False).
 """
 import pytest
-from siesta.modules.query.CEP_adapter import find_occurrences_dsl
+from siesta.modules.querying.CEP_adapter import find_occurrences_dsl
 
 
 # -- Helpers ----------------------------------------------------------
@@ -744,7 +744,7 @@ class TestForbiddenSetsHoldOnMatches:
     def test_every_match_satisfies_pair_forbidden_sets(self, pattern):
         """Every match on random traces satisfies the forbidden sets of all pairs."""
         import random
-        from siesta.modules.query.parse_seql import extract_responded_pairs
+        from siesta.modules.querying.parse_seql import extract_responded_pairs
         pairs = extract_responded_pairs(pattern)
         positives = [a for a in pattern.replace("(", " ").replace(")", " ").split()
                      if not a.startswith("!") and "||" not in a]
@@ -784,7 +784,7 @@ class TestConstraints:
 
     def test_time_constraint_reads_the_timestamp_key(self):
         """Events built from the index carry Unix seconds under "timestamp"."""
-        from siesta.modules.query.CEP_adapter import TimeConstraint
+        from siesta.modules.querying.CEP_adapter import TimeConstraint
         events = [mk_event("A", timestamp=0), mk_event("B", timestamp=50), mk_event("B", timestamp=500)]
         seq = [e["name"] for e in events]
         within = [TimeConstraint(start_index=0, end_index=1, max_delta=100)]

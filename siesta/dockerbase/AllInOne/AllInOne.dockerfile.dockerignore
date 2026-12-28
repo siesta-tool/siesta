@@ -4,4 +4,4 @@
 !siesta/
 **/__pycache__
 **/*.pyc
-siesta/modules/query/OpenCEP/test/
+siesta/modules/querying/OpenCEP/test/

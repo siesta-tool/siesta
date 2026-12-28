@@ -11,7 +11,7 @@ Tested functions
 - extract_info_pairs(pattern)      -> set of (source_label, target_label, branch_id)
 """
 import pytest
-from siesta.modules.query.parse_seql import (
+from siesta.modules.querying.parse_seql import (
     Quantifier,
     extract_responded_pairs,
     extract_info_pairs,

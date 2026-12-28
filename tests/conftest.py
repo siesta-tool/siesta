@@ -87,7 +87,7 @@ def preprocessed(siesta_app, preprocess_config):
     """Index datasets/test_preprocess.csv and return the storage manager, metadata and config."""
     from siesta.core.storageFactory import get_storage_manager
     from siesta.model.StorageModel import MetaData
-    from siesta.modules.index.main import Indexing
+    from siesta.modules.indexing.main import Indexing
 
     storage = get_storage_manager()
 
@@ -124,7 +124,7 @@ def preprocessed_incremental(siesta_app):
     """
     from siesta.core.storageFactory import get_storage_manager
     from siesta.model.StorageModel import MetaData
-    from siesta.modules.index.main import Indexing
+    from siesta.modules.indexing.main import Indexing
 
     storage = get_storage_manager()
     datasets_dir = os.path.join(os.path.dirname(__file__), "..", "datasets")
@@ -190,7 +190,7 @@ def query_preprocessed(siesta_app):
     """
     from siesta.core.storageFactory import get_storage_manager
     from siesta.model.StorageModel import MetaData
-    from siesta.modules.index.main import Indexing
+    from siesta.modules.indexing.main import Indexing
 
     csv_path = os.path.join(
         os.path.dirname(__file__), "..", "datasets", "test.csv"

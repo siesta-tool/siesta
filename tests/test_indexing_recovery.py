@@ -13,7 +13,7 @@ import pytest
 
 from siesta.core.storageFactory import get_storage_manager
 from siesta.model.StorageModel import MetaData
-from siesta.modules.index.main import Indexing
+from siesta.modules.indexing.main import Indexing
 
 pytestmark = pytest.mark.slow
 

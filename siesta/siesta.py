@@ -15,7 +15,7 @@ Examples (from the repository root)::
     python3 main.py --config config/siesta.config.json
 
     # Run a single module from the command line.
-    python3 main.py --config config/siesta.config.json indexer --index_config config/index.config.json
+    python3 main.py --config config/siesta.config.json indexing --indexing_config config/index.config.json
 
     # Show or change the system configuration.
     python3 main.py system --schema

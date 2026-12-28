@@ -93,6 +93,23 @@ class TaskCancelResponse(Message):
     pid: str
 
 
+class TaskLogLine(Body):
+    time: str = Field(description="ISO 8601 timestamp (UTC)")
+    level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+    logger: str = Field(description='Where it was logged, e.g. "siesta.modules.mining.runner"')
+    message: str
+    exception: str | None = Field(None, description="Traceback of an error")
+
+
+class TaskLogsResponse(Body):
+    code: int
+    pid: str
+    state: TaskState = Field(description="State of the task: while it is queued or running, more lines may follow")
+    lines: List[TaskLogLine] = Field(description="Log lines from line `since` on, oldest first")
+    next: int = Field(description="`since` of the next request, to read only the lines that follow")
+    more: bool = Field(description="Whether further lines were left out because of `limit`")
+
+
 class TaskAcceptedResponse(Body):
     """A task accepted for asynchronous execution (request header `Prefer: respond-async`)."""
     code: int = Field(description="202")

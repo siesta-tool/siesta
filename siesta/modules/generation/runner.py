@@ -19,11 +19,11 @@ from pyspark.sql.window import Window
 from siesta.core.sparkManager import get_spark_session
 from siesta.core.taskManager import check_cancelled, log_lock, release_spark_memory
 from siesta.model.StorageModel import MetaData
-from siesta.modules.generate import constraints, engines, synthesis
-from siesta.modules.generate.config import GenerationConfig
-from siesta.modules.generate.evaluation import evaluate
-from siesta.modules.generate.profile import LogProfile, fit_profile
-from siesta.modules.generate.writers import EXTENSIONS, FIELD_MAPPINGS, write_log
+from siesta.modules.generation import constraints, engines, synthesis
+from siesta.modules.generation.config import GenerationConfig
+from siesta.modules.generation.evaluation import evaluate
+from siesta.modules.generation.profile import LogProfile, fit_profile
+from siesta.modules.generation.writers import EXTENSIONS, FIELD_MAPPINGS, write_log
 
 logger = logging.getLogger(__name__)
 
@@ -157,8 +157,8 @@ class GenerationRun:
 
     def _uploaded_events(self, meta: MetaData) -> DataFrame:
         """Parse the uploaded files of the reference log into one DataFrame of events."""
-        from siesta.modules.index.config import IndexConfig
-        from siesta.modules.index.parsers import parse_csv, parse_json, parse_xml
+        from siesta.modules.indexing.config import IndexConfig
+        from siesta.modules.indexing.parsers import parse_csv, parse_json, parse_xml
 
         ref = self.cfg.reference
         files = self.storage.list_batches(meta)
@@ -264,9 +264,9 @@ class GenerationRun:
         Returns:
             The batch name, and the result of the indexing run (or None).
         """
-        from siesta.modules.index.config import IndexConfig
-        from siesta.modules.index.parsers import batch_name
-        from siesta.modules.index.runner import IndexRun
+        from siesta.modules.indexing.config import IndexConfig
+        from siesta.modules.indexing.parsers import batch_name
+        from siesta.modules.indexing.runner import IndexRun
 
         cfg = self.cfg
         log = {"log_name": cfg.log_name, "storage_namespace": cfg.storage_namespace}

@@ -55,6 +55,10 @@ def setting(default: Any, description: str, apply: Apply = "live", env: str | No
     return Field(default, description=description, json_schema_extra=extra, **kwargs)
 
 
+# Former names of modules, still accepted with a warning on the command line and in module_defaults.
+FORMER_MODULE_NAMES = {"indexer": "indexing", "executor": "querying", "miner": "mining", "generator": "generation"}
+
+
 class ApiConfig(BaseModel):
     """Network address on which the REST API listens."""
     host: str = "0.0.0.0"
@@ -122,7 +126,7 @@ class SystemConfig(BaseModel):
     api: ApiConfig = setting(ApiConfig(), "Host and port of the REST API", "process")
     module_defaults: Dict[str, Dict[str, Any]] = setting(
         {},
-        "Default request values per module, keyed by module name, e.g. {\"miner\": {\"support_threshold\": 0.1}}. "
+        "Default request values per module, keyed by module name, e.g. {\"mining\": {\"support_threshold\": 0.1}}. "
         "Values under \"*\" apply to every module. Fields set explicitly in a request take precedence",
     )
     admin_token: Optional[str] = setting(None, "If set, requests that modify the system configuration must present this token",
@@ -142,6 +146,20 @@ class SystemConfig(BaseModel):
         if isinstance(origins, str):
             return [origin.strip() for origin in origins.split(",") if origin.strip()]
         return origins
+
+    @field_validator("module_defaults")
+    @classmethod
+    def _current_module_names(cls, defaults: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        """Move the defaults given under a former module name to its current name."""
+        renamed: Dict[str, Dict[str, Any]] = {}
+        for name, values in defaults.items():
+            if name in FORMER_MODULE_NAMES:
+                logger.warning(f"module_defaults: '{name}' is a former module name; use '{FORMER_MODULE_NAMES[name]}'.")
+                name = FORMER_MODULE_NAMES[name]
+                renamed[name] = {**values, **renamed.get(name, {})}
+            else:
+                renamed[name] = {**renamed.get(name, {}), **values}
+        return renamed
 
     @field_validator("spark_master")
     @classmethod

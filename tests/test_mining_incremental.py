@@ -10,7 +10,7 @@ import pytest
 
 from siesta.core.storageFactory import get_storage_manager
 from siesta.model.StorageModel import MetaData
-from siesta.modules.mine.main import Mining, MiningConfig
+from siesta.modules.mining.main import Mining, MiningConfig
 from test_indexing_batches import _csv, _run, _upload, new_log  # noqa: F401 (fixture)
 from test_indexing_recovery import NAMESPACE
 

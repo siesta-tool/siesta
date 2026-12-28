@@ -24,7 +24,7 @@ from siesta.modules.analyser.attribute_deviations import compute_attribute_devia
 from siesta.modules.analyser.ngrams import discover_ngrams
 from siesta.modules.analyser.dm import discover_rare_rules, discover_targeted_rules
 from siesta.modules.analyser.trace_labels import resolve_trace_labels
-from siesta.modules.mine.ordered import discover_ordered
+from siesta.modules.mining.ordered import discover_ordered
 
 
 def _events(query_preprocessed):

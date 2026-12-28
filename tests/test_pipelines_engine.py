@@ -29,7 +29,7 @@ def client(siesta_app):
     from siesta.api.router import create_app
     from siesta.core.config import get_system_config
     from siesta.core.storageFactory import get_storage_manager
-    from siesta.modules.index.main import Indexing
+    from siesta.modules.indexing.main import Indexing
 
     config = {
         **LOG, "clear_existing": True, "enable_streaming": False, "lookback": "7d",
@@ -99,7 +99,7 @@ def test_loop_detection_and_queries(client):
 
 def test_rules_reuse_incrementally_mined_constraints(client, monkeypatch):
     import siesta.modules.analyser.runner as analyser_runner
-    import siesta.modules.mine.runner as mine_runner
+    import siesta.modules.mining.runner as mine_runner
 
     expected = client.post("/analyser/rare_rules", json={**LOG, "support_threshold": 0.5}).json()["data"]
 

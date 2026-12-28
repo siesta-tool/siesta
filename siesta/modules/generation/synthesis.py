@@ -14,9 +14,9 @@ import numpy as np
 import pandas as pd
 
 from siesta.core.taskManager import check_cancelled
-from siesta.modules.generate.config import AttributeSpec, GenerationConfig
-from siesta.modules.generate.distributions import Categorical, Empirical, Parametric, zipf_weights
-from siesta.modules.generate.profile import AttributeModel, LogProfile
+from siesta.modules.generation.config import AttributeSpec, GenerationConfig
+from siesta.modules.generation.distributions import Categorical, Empirical, Parametric, zipf_weights
+from siesta.modules.generation.profile import AttributeModel, LogProfile
 
 logger = logging.getLogger(__name__)
 

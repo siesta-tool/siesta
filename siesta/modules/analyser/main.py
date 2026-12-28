@@ -41,10 +41,6 @@ METHODS: Dict[str, type[BaseModel]] = {
 class Analyser(SiestaModule):
     """Analysis methods over indexed event logs."""
 
-    name = "analyser"
-    version = "1.0.0"
-    route_prefix = "analyser"
-
     def startup(self):
         logger.info("Analyser startup complete.")
 
@@ -93,7 +89,7 @@ class Analyser(SiestaModule):
             The path of the result file, exported to ``output_path`` if configured.
         """
         logger.info(f"{self.name} is running with args: {args}")
-        user_config = self.cli_config(args, "analyser_config")
+        user_config = self.cli_config(args)
         method = user_config.get("method", "directly_follows")
         if method not in METHODS:
             raise ValueError(f"Unknown analyser method: '{method}'")

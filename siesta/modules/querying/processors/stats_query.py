@@ -7,7 +7,7 @@ import time
 from typing import Dict, Any
 from siesta.core.sparkManager import get_spark_session
 from siesta.core.storageFactory import get_storage_manager
-from siesta.modules.query.parse_seql import extract_responded_pairs
+from siesta.modules.querying.parse_seql import extract_responded_pairs
 from siesta.model.StorageModel import MetaData
 
 import logging

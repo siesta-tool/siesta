@@ -7,7 +7,7 @@ test_query_detection.py), which contains the following traces:
 """
 import pytest
 
-from siesta.modules.query.processors.exploration_query import process_exploration_query
+from siesta.modules.querying.processors.exploration_query import process_exploration_query
 
 
 def _explore(pattern, ctx, mode, k=10, support_threshold=0.0):
@@ -85,7 +85,7 @@ def test_support_stays_within_one_when_a_pair_repeats(siesta_app, tmp_path):
     """A trace in which A->B completes three times contributes a support of at most 1.0."""
     from siesta.core.storageFactory import get_storage_manager
     from siesta.model.StorageModel import MetaData
-    from siesta.modules.index.main import Indexing
+    from siesta.modules.indexing.main import Indexing
 
     path = tmp_path / "repeats.csv"
     path.write_text("trace_id,activity,timestamp\n" + "".join(

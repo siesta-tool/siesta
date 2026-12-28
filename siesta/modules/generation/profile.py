@@ -21,7 +21,7 @@ from pyspark.sql import DataFrame, functions as F
 from pyspark.sql.window import Window
 
 from siesta.core.taskManager import check_cancelled
-from siesta.modules.generate.distributions import QUANTILE_PROBS, Categorical, Empirical, Parametric
+from siesta.modules.generation.distributions import QUANTILE_PROBS, Categorical, Empirical, Parametric
 
 logger = logging.getLogger(__name__)
 

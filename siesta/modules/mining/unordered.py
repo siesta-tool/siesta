@@ -8,7 +8,7 @@ import pandas as pd
 from pyspark.sql import DataFrame, functions as F
 from siesta.model.StorageModel import ConstraintEntry, MetaData
 from siesta.core.storageFactory import get_storage_manager
-from siesta.modules.mine.pandas_udf_utils import sanitize_udf_output
+from siesta.modules.mining.pandas_udf_utils import sanitize_udf_output
 
 import logging
 logger = logging.getLogger(__name__)

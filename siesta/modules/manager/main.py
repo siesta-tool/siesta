@@ -47,10 +47,6 @@ DEFAULT_ADHOC_QUERY_CONFIG: Dict[str, Any] = AdHocQueryConfig(sql="SELECT 1").mo
 class Manager(SiestaModule):
     """Administration of storage namespaces and logs."""
 
-    name = "manager"
-    version = "1.0.0"
-    route_prefix = "manager"
-
     def startup(self):
         logger.info("Manager startup complete.")
 

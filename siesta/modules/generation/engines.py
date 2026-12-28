@@ -15,7 +15,7 @@ import random
 from dataclasses import dataclass, field
 from itertools import accumulate
 
-from siesta.modules.generate.profile import END, START, LogProfile
+from siesta.modules.generation.profile import END, START, LogProfile
 
 
 class MarkovEngine:

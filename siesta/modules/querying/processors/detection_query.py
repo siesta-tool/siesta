@@ -6,15 +6,15 @@ requires; each candidate trace is then reconstructed from its indexed pairs and
 validated against the full pattern with the CEP engine.
 """
 import time
-from siesta.core.logger import timed
+from siesta.core.timing import timed
 from siesta.core.sparkManager import get_spark_session
 from siesta.core.storageFactory import get_storage_manager
 from siesta.model.StorageModel import MetaData
 from typing import Dict, Any
 from pyspark.sql import functions as F
 from pyspark.sql.functions import col
-from siesta.modules.query.parse_seql import Quantifier as SeqlQuantifier, RespondedPair, WILDCARD, extract_info_pairs, extract_siesta_pairs, parse_pattern, extract_responded_pairs
-from siesta.modules.query.CEP_adapter import find_occurrences_dsl
+from siesta.modules.querying.parse_seql import Quantifier as SeqlQuantifier, RespondedPair, WILDCARD, extract_info_pairs, extract_siesta_pairs, parse_pattern, extract_responded_pairs
+from siesta.modules.querying.CEP_adapter import find_occurrences_dsl
 import json
 import logging
 from functools import reduce
