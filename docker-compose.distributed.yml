@@ -1,8 +1,8 @@
 # Distributed execution (Docker Swarm). Same services as docker-compose.yml, plus the
 # Spark driver/executor sizing for the API and per-node placement constraints.
 #   1. Label the nodes:   docker node update --label-add host=node-name-1 <node>   (1..4)
-#   2. Swarm does not build images: every node pulls balaktsis/siesta-api and
-#      balaktsis/siesta-spark from Docker Hub (published with each release). To run
+#   2. Swarm does not build images: every node pulls balaktsis/siesta-api,
+#      balaktsis/siesta-spark and balaktsis/siesta-ui from Docker Hub (published with each release). To run
 #      modified images, push your own builds to a registry and change the `image:` fields.
 #   3. On the node that runs siesta-api, create a writable output directory in the repository
 #      (Swarm does not create bind-mount sources, and the API runs as UID 1001):
@@ -58,6 +58,20 @@ services:
       - '8000:8000'
       - '4040:4040'
 
+  # The web UI (github.com/siesta-tool/siesta-ui), on port 3000 of the swarm. Its server calls
+  # the API over siesta-net. Pulled from Docker Hub like the other images.
+  siesta-ui:
+    container_name: siesta-ui
+    image: balaktsis/siesta-ui:latest
+    environment:
+      - SIESTA_API_URL=http://siesta-api:8000
+    depends_on:
+      - siesta-api
+    networks:
+      - siesta-net
+    ports:
+      - '${SIESTA_UI_PORT:-3000}:3000'
+
   spark-master:
     container_name: spark-master
     image: balaktsis/siesta-spark:latest
@@ -84,7 +98,6 @@ services:
     ports:
       - '7077:7077'
       - '8085:8085'
-      - '8084:8081'
     # Docker swarm placement
     deploy:
       replicas: 1
@@ -142,7 +155,7 @@ services:
       - --webui-port
       - '8083'
     ports:
-      - '9084:9084'
+      - '8083:8083'
     networks:
       - siesta-net
 

@@ -1,10 +1,15 @@
 """
-End-to-end smoke test of discover_process_model against the query_preprocessed
-fixture's small log, for all three algos. Verifies our own scalable Spark DFG
-aggregation (_compute_dfg_dict) feeds correctly into pm4py's IMd-based Inductive
-Miner and produces real output files - graphviz/pyvis paths may legitimately
-fall back to matplotlib/SVG if those aren't installed, so this checks file
-existence and non-zero size, not exact rendering.
+Integration tests for process model discovery on Spark.
+
+Covers the Spark aggregation of the directly-follows graph (``_compute_dfg_dict``)
+and the end-to-end ``discover_process_model`` pipeline for each supported
+algorithm (DFG, BPMN and Petri net) on the small log of the ``query_preprocessed``
+fixture. The aggregated DFG is passed to the pm4py Inductive Miner (IMd variant).
+Rendering falls back from graphviz/pyvis to matplotlib/SVG when those packages are
+not installed, so the end-to-end tests verify only that each output file exists
+and is non-empty, not its exact content.
+
+Requires MinIO at localhost:9000.
 """
 import os
 
@@ -23,13 +28,13 @@ class TestComputeDfgDict:
         dfg, start_acts, end_acts = _compute_dfg_dict(events_df)
 
         assert set(dfg.keys()) == {("A", "B"), ("B", "C"), ("A", "C"), ("C", "D"), ("A", "D")}
-        assert dfg[("B", "C")] == 2  # trace_1 and trace_3
-        assert dfg[("A", "B")] == 1  # trace_1 only
+        assert dfg[("B", "C")] == 2  # Directly follows in trace_1 and trace_3.
+        assert dfg[("A", "B")] == 1  # Directly follows in trace_1 only.
 
-        # Start activities: A (trace_1, trace_2, trace_4), B (trace_3).
+        # Start activities: A (trace_1, trace_2, trace_4) and B (trace_3).
         assert start_acts.get("A") == 3
         assert start_acts.get("B") == 1
-        # End activities: C (trace_1, trace_2), D (trace_3, trace_4).
+        # End activities: C (trace_1, trace_2) and D (trace_3, trace_4).
         assert end_acts.get("C") == 2
         assert end_acts.get("D") == 2
 

@@ -1,3 +1,6 @@
+"""Event data model: the mapping of source attributes to event fields, the event, event pair
+and trace classes, and the Spark schemas of the sequence-related tables.
+"""
 from datetime import datetime
 from typing import Optional
 from pyspark.sql.types import StructType, StructField, StringType, IntegerType, MapType, DoubleType, FloatType
@@ -8,10 +11,12 @@ DEFAULT_COMPOSITE_SEPARATOR = "::"
 
 
 class EventConfig:
-    """Configuration for mapping source data attributes to Event fields.
-    
-    Loads field mappings from system config. To customize mappings, edit config.json
-    or pass a custom config to parse functions.
+    """Mapping of the attributes of a source log to the fields of ``Event``.
+
+    Instances are normally built from the ``field_mappings`` entry of a configuration with
+    ``from_preprocess_config``. A field may map to one source key, to several source keys
+    (a composite field, whose values are joined with ``composite_separator``), or to none
+    (a computed field, such as the position of an event).
     """
     
     def __init__(self,
@@ -20,19 +25,17 @@ class EventConfig:
                  timestamp_fields: set[str],
                  attributes_mapping: Optional[list[str]] = None,
                  composite_separator: str = DEFAULT_COMPOSITE_SEPARATOR):
-        """
-        Initialize EventConfig with field mappings.
+        """Initialise the mapping.
 
         Args:
-            field_mappings: Dict mapping Event field names to source attribute keys.
-                          A single key (str) maps the field to one source column; a list of
-                          keys maps it to the combination of those columns, joined with
-                          composite_separator. Use None as value for computed fields.
-            trace_level_fields: Set of fields extracted from trace level
-            timestamp_fields: Set of fields containing timestamps
-            attributes_mapping: List of source keys to include in attributes.
-                              None/Empty means store nothing. ["*"] means store all unmapped.
-            composite_separator: String used to join the values of a multi-column mapping.
+            field_mappings: Maps each Event field name to its source key (str), to a list
+                of source keys whose values are joined with ``composite_separator``, or to
+                None for a computed field.
+            trace_level_fields: Fields read from the trace rather than from the event.
+            timestamp_fields: Fields whose values are parsed as timestamps.
+            attributes_mapping: Source keys stored in the ``attributes`` map of each event.
+                None or an empty list stores no attributes; ``["*"]`` stores all unmapped keys.
+            composite_separator: Separator for the values of a composite field.
         """
         self.field_mappings = field_mappings
         self.trace_level_fields = trace_level_fields
@@ -42,21 +45,31 @@ class EventConfig:
 
     @staticmethod
     def from_preprocess_config(config: dict, log_format: str = 'xes') -> 'EventConfig':
-        """Create EventConfig from preprocess configuration.
-        
+        """Build the mapping for a log format from a configuration.
+
+        The mappings are taken from ``config["field_mappings"][log_format]``, whose
+        ``attributes`` entry becomes the attributes mapping. If no mappings are configured
+        for the format, the standard XES attribute names are used.
+
         Args:
-            config: Preprocess configuration dictionary
-            log_format: Log format to use ('xes', 'csv', 'json', or custom defined in config)
-            
+            config: The configuration; ``trace_level_fields``, ``timestamp_fields`` and
+                ``composite_separator`` are read from it as well.
+            log_format: The key of the format in ``field_mappings`` (``"xes"``, ``"csv"``,
+                ``"json"`` or a custom key).
+
         Returns:
-            EventConfig initialized from preprocess config
+            The mapping for the format.
+
+        Raises:
+            Exception: If a mapping names a field that ``Event`` does not have.
         """
         field_mappings = config.get('field_mappings', {}).get(log_format, {}).copy()
 
         attributes_mapping = field_mappings.pop('attributes', None)
 
         if not field_mappings:
-            # Fallback to default XES for default Event class
+            # Standard XES names. trace_id is a trace-level field, so its "concept:name"
+            # refers to the trace, while that of activity refers to the event.
             field_mappings = {
                 'activity': 'concept:name',
                 'trace_id': 'concept:name',
@@ -81,10 +94,10 @@ class EventConfig:
 
     @staticmethod
     def as_source_keys(mapping: Optional[str | list[str]]) -> list[str]:
-        """Normalise a single mapping value into an ordered list of source keys.
+        """Return the source keys of a mapping value as an ordered list.
 
-        Accepts the single-column form (str), the composite form (list of str) and the
-        computed form (None / empty), so callers never branch on the union type.
+        Accepts the single-key form (str), the composite form (list of str) and the computed
+        form (None or empty), which yields an empty list; empty keys are discarded.
         """
         if mapping is None:
             return []
@@ -93,43 +106,47 @@ class EventConfig:
         return [k for k in mapping if k]
 
     def get_source_keys(self, field_name: str) -> list[str]:
-        """Ordered source keys backing an Event field ([] for computed fields)."""
+        """Return the ordered source keys of an Event field, or an empty list for a computed field."""
         return self.as_source_keys(self.field_mappings.get(field_name))
 
     def all_source_keys(self) -> set[str]:
-        """Every source key referenced by any mapping, composite components included."""
+        """Return every source key referenced by the field mappings, including composite components."""
         return {k for v in self.field_mappings.values() for k in self.as_source_keys(v)}
 
     def is_composite_field(self, field_name: str) -> bool:
-        """Check if a field is built from more than one source column."""
+        """Return whether a field is composed of more than one source key."""
         return len(self.get_source_keys(field_name)) > 1
 
     def get_event_fields(self) -> dict[str, Optional[str | list[str]]]:
-        """Get mappings for event-level fields only."""
+        """Return the mappings of the event-level fields."""
         return {k: v for k, v in self.field_mappings.items() if k not in self.trace_level_fields}
 
     def get_trace_fields(self) -> dict[str, Optional[str | list[str]]]:
-        """Get mappings for trace-level fields only."""
+        """Return the mappings of the trace-level fields."""
         return {k: v for k, v in self.field_mappings.items() if k in self.trace_level_fields}
 
     def is_timestamp_field(self, field_name: str) -> bool:
-        """Check if a field should be parsed as timestamp."""
+        """Return whether the values of a field are parsed as timestamps."""
         return field_name in self.timestamp_fields
 
     def is_computed_field(self, field_name: str) -> bool:
-        """Check if a field is computed (not extracted from source)."""
+        """Return whether a field is computed rather than read from the source."""
         return not self.get_source_keys(field_name)
 
     def get_event_schema(self) -> StructType:
-        """Return the Spark schema for Event based on field mappings."""
+        """Return a schema with one nullable string column per mapped Event field."""
         return StructType([StructField(str(x), StringType(), True) for x in self.field_mappings.keys()])
     
     def get_source_schema(self) -> StructType:
-        """Return the Spark schema using source field names for parsing raw data."""
+        """Return the schema of the raw source records, with one nullable string column per source key.
+
+        The columns comprise the source keys of the field mappings followed by the keys of the
+        attributes mapping (excluding ``"*"``), each listed once.
+        """
         fields = []
         seen = set()
         for event_field, source_field in self.field_mappings.items():
-            # Skips computed fields; a composite mapping contributes one field per component
+            # A computed field contributes no column; a composite field contributes one per component.
             for source_key in self.as_source_keys(source_field):
                 if source_key not in seen:
                     fields.append(StructField(str(source_key), StringType(), True))
@@ -142,12 +159,15 @@ class EventConfig:
         return StructType(fields)
     
     def __reduce__(self):
+        """Pickle the mapping by its constructor arguments (used when Spark serialises it)."""
         return (self.__class__, (self.field_mappings, self.trace_level_fields,
                              self.timestamp_fields, self.attributes_mapping,
                              self.composite_separator))
 
 
 class Event:
+    """An event of a trace: its activity, trace, position within the trace, start timestamp and attributes."""
+
     activity: str
     
     trace_id: str
@@ -165,18 +185,18 @@ class Event:
         self.start_timestamp = start_timestamp
         self.attributes = attributes if attributes else {}
         
-        # Support dynamic field assignment for extensibility
+        # Additional fields are set as attributes, so that mappings may define extra fields.
         for key, value in kwargs.items():
             setattr(self, key, value)
     
     @classmethod
     def from_dict(cls, data: dict) -> 'Event':
-        """Create Event from dictionary with dynamic field support."""
+        """Create an Event from a dictionary; keys other than the standard fields become attributes of the object."""
         return cls(**data)
 
     @staticmethod
     def get_schema() -> StructType:
-        """Return the Spark schema for Event serialization."""
+        """Return the Spark schema of an event, which is also that of the sequence table."""
         return StructType([
             StructField("activity", StringType(), False),
             StructField("trace_id", StringType(), True),
@@ -186,6 +206,7 @@ class Event:
         ])
 
     def to_dict(self) -> dict:
+        """Return the standard fields of the event as a dictionary."""
         r = {
             "activity": self.activity,
             "trace_id": self.trace_id if self.trace_id else None,
@@ -197,6 +218,8 @@ class Event:
 
 
 class EventPair:
+    """A pair of events of the same trace, in which ``source`` precedes ``target``."""
+
     source: Event
     target: Event
     @property
@@ -222,6 +245,7 @@ class EventPair:
         return None
 
     def to_dict(self) -> dict:
+        """Return both events and their position and timestamp differences as a dictionary."""
         return {
             "source": self.source.to_dict() if self.source else None,
             "target": self.target.to_dict() if self.target else None,
@@ -231,6 +255,7 @@ class EventPair:
     
     @staticmethod
     def get_schema() -> StructType:
+        """Return the Spark schema of the pairs index, in which source and target are activities."""
         return StructType([
             StructField("source", StringType(), False),
             StructField("target", StringType(), False),
@@ -246,6 +271,8 @@ class EventPair:
 
 
 class Trace:
+    """A trace: the ordered events of a single case."""
+
     events: list[Event]
     @property
     def trace_id(self) -> str:
@@ -263,6 +290,7 @@ class Trace:
         return None
     
     def to_dict(self) -> dict:
+        """Return the trace and its events as a dictionary."""
         return {
             "trace_id": self.trace_id,
             "events": [event.to_dict() for event in self.events] if self.events else [],
@@ -272,15 +300,18 @@ class Trace:
         }
     
 
+# Schema of the last-checked table: for each trace and event type pair, the timestamp and
+# position at which the last indexed occurrence of the pair ended.
 Last_Checked_table_schema = StructType([
             StructField("trace_id", StringType(), True),
             StructField("source", StringType(), False),
             StructField("target", StringType(), False),
             StructField("last_checked_moment", IntegerType(), False),
-            # Null in rows written before this column existed
+            # Null in rows written before this column was introduced.
             StructField("last_checked_position", IntegerType(), True)
 ])
 
+# Schema of the count table: duration statistics and number of completions per event type pair.
 count_table_schema = StructType([
     StructField("source", StringType(), False),
     StructField("target", StringType(), False),
@@ -291,6 +322,8 @@ count_table_schema = StructType([
     StructField("sum_squared_duration", DoubleType(), False),
 ])
 
+# Schema of the trace metadata table: the highest position assigned in each trace, after which
+# the positions of newly appended events continue.
 Trace_metadata_table_schema = StructType([
     StructField("trace_id", StringType(), False),
     StructField("max_pos", IntegerType(), True)

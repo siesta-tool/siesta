@@ -1,15 +1,17 @@
 """
-Integration tests for the Preprocessor module outputs stored in S3.
+Integration tests for the index tables that the indexing module writes to S3.
 
-Verifies that the Preprocessor correctly creates and populates all
-required tables in S3 (MinIO) storage:
+Verifies that indexing creates and populates all required tables in S3
+(MinIO) storage:
 
-  - Sequence Table     : raw events with positions
-  - Activity Index     : events partitioned by activity type
-  - Trace Metadata     : max position per trace
-  - Pairs Index        : event-type pairs per trace (STNM policy)
-  - Count Table        : aggregated pair statistics
-  - Last Checked Table : last pair timestamp per trace
+  - Sequence Table     : the events of each trace with their positions
+  - Activity Index     : the events, partitioned by activity
+  - Trace Metadata     : the maximum position of each trace
+  - Pairs Index        : the activity pairs of each trace (skip-till-next-match policy)
+  - Count Table        : aggregated statistics per activity pair
+  - Last Checked Table : the last checked timestamp per trace and activity pair
+
+Requires MinIO at localhost:9000.
 
 Test dataset  (datasets/test_preprocess.csv)
 -----------------------------------------------
@@ -17,9 +19,9 @@ Test dataset  (datasets/test_preprocess.csv)
   t2 : A -> D               (2 events)
   t3 : B -> C -> D -> E     (4 events)
 
-All activities are unique within each trace, so pair generation is
-deterministic regardless of internal position-assignment order:
-for *n* unique activities in a trace the pair count is C(n, 2).
+Each activity occurs at most once per trace, so pair generation is
+deterministic regardless of the order in which positions are assigned:
+a trace of *n* distinct activities yields C(n, 2) pairs.
 """
 
 import pytest
@@ -30,14 +32,14 @@ from collections import defaultdict
 EXPECTED_TRACES = {"t1": 3, "t2": 2, "t3": 4}
 EXPECTED_TOTAL_EVENTS = 9
 EXPECTED_ACTIVITIES = {"A", "B", "C", "D", "E"}
-# t1: C(3,2)=3,  t2: C(2,2)=1,  t3: C(4,2)=6  => total 10
+# Pairs per trace: t1: C(3,2)=3, t2: C(2,2)=1, t3: C(4,2)=6, i.e. 10 in total.
 EXPECTED_TOTAL_PAIRS = 10
 
 
 # --------------- Helpers ---------------
 
 def _read_pairs_df(preprocessed):
-    """Read the pairs index directly (S3Manager.read_pairs_index returns None)."""
+    """Return the pairs index, read directly from its Delta table."""
     from siesta.core.sparkManager import get_spark_session
 
     spark = get_spark_session()
@@ -51,7 +53,7 @@ def _read_pairs_df(preprocessed):
 # =====================================================
 
 class TestSequenceTable:
-    """Verify the Sequence Table stored in S3."""
+    """Tests for the Sequence Table stored in S3."""
 
     def test_schema(self, preprocessed):
         from siesta.model.DataModel import Event
@@ -91,7 +93,7 @@ class TestSequenceTable:
                 f"Duplicate positions in {tid}"
 
     def test_positions_consecutive(self, preprocessed):
-        """Positions must form a contiguous ascending range within each trace."""
+        """The positions of each trace form a contiguous ascending range."""
         seq_df = preprocessed["storage"].read_sequence_table(preprocessed["metadata"])
         for tid, n in EXPECTED_TRACES.items():
             positions = sorted(
@@ -112,7 +114,7 @@ class TestSequenceTable:
         assert seq_df.filter(seq_df.start_timestamp.isNull()).count() == 0
 
     def test_attributes_keys(self, preprocessed):
-        """Attributes map must contain 'resource' and 'cost' keys for every event."""
+        """The attributes map of every event contains the keys 'resource' and 'cost'."""
         seq_df = preprocessed["storage"].read_sequence_table(preprocessed["metadata"])
         for row in seq_df.select("attributes").collect():
             attrs = row.attributes
@@ -149,7 +151,7 @@ class TestTraceMetadata:
         assert ids == set(EXPECTED_TRACES.keys())
 
     def test_max_position_per_trace(self, preprocessed):
-        """max_pos must equal n_events - 1 (0-based indexing)."""
+        """max_pos equals the number of events minus one, since positions are zero-based."""
         tm_df = preprocessed["storage"].read_trace_metadata_table(preprocessed["metadata"])
         for row in tm_df.collect():
             n_events = EXPECTED_TRACES[row.trace_id]
@@ -176,7 +178,7 @@ class TestPairsIndex:
         assert pairs_df.count() == EXPECTED_TOTAL_PAIRS
 
     def test_source_position_before_target(self, preprocessed):
-        """source_position must be strictly less than target_position in every pair."""
+        """In every pair, source_position is strictly less than target_position."""
         pairs_df = _read_pairs_df(preprocessed)
         violations = pairs_df.filter(
             pairs_df.source_position.cast("int") >= pairs_df.target_position.cast("int")
@@ -184,7 +186,7 @@ class TestPairsIndex:
         assert violations == 0, "Found pairs where source_position >= target_position"
 
     def test_pair_trace_consistency(self, preprocessed):
-        """Source and target activities must both exist in the pair's trace."""
+        """The source and target activities of every pair occur in the pair's trace."""
         pairs_df = _read_pairs_df(preprocessed)
         seq_df = preprocessed["storage"].read_sequence_table(preprocessed["metadata"])
         trace_activities = {
@@ -199,10 +201,10 @@ class TestPairsIndex:
 
     def test_pairs_match_expected_from_positions(self, preprocessed):
         """
-        Derive expected pairs from actual event positions in the Sequence Table.
+        The pairs index equals the pairs derived from the event positions in the Sequence Table.
 
-        For traces with all-unique activities, each ordered pair (A, B) where
-        pos(A) < pos(B) produces exactly one pair.
+        In traces whose activities are distinct, each ordered pair (A, B) with
+        pos(A) < pos(B) yields exactly one pair.
         """
         pairs_df = _read_pairs_df(preprocessed)
         seq_df = preprocessed["storage"].read_sequence_table(preprocessed["metadata"])
@@ -224,12 +226,13 @@ class TestPairsIndex:
         assert actual_pairs == expected_pairs
 
     def test_no_self_pairs(self, preprocessed):
-        """Dataset has unique activities per trace, so self-pairs must not exist."""
+        """No activity occurs twice within a trace, so no self-pairs exist."""
         pairs_df = _read_pairs_df(preprocessed)
         assert pairs_df.filter(pairs_df.source == pairs_df.target).count() == 0
 
     def test_timestamps_valid(self, preprocessed):
-        """Pair timestamps must be valid positive unix-second values."""
+        """Pair timestamps are positive Unix timestamps in seconds, and the source and
+        target timestamps of each pair differ."""
         pairs_df = _read_pairs_df(preprocessed)
         for row in pairs_df.collect():
             src_ts = int(row.source_timestamp)
@@ -255,7 +258,7 @@ class TestCountTable:
         assert expected_cols <= set(count_df.columns)
 
     def test_completions_sum(self, preprocessed):
-        """Sum of total_completions must equal total pair count."""
+        """The sum of total_completions equals the total number of pairs."""
         from pyspark.sql.functions import sum as spark_sum
 
         count_df = preprocessed["storage"].read_count_table(preprocessed["metadata"])
@@ -263,7 +266,7 @@ class TestCountTable:
         assert total == EXPECTED_TOTAL_PAIRS
 
     def test_completions_match_pairs_index(self, preprocessed):
-        """Per-pair-type completions must match counts in the Pairs Index."""
+        """The completions of each activity pair equal its number of rows in the Pairs Index."""
         from pyspark.sql.functions import count
 
         pairs_df = _read_pairs_df(preprocessed)
@@ -284,14 +287,14 @@ class TestCountTable:
                 f"Completions mismatch for {key}: {row.total_completions} != {pair_type_counts[key]}"
 
     def test_durations_are_in_seconds(self, preprocessed):
-        """A->B occurs once, in t1, from 09:00 to 09:05."""
+        """Durations are expressed in seconds: A->B occurs once, in t1, from 09:00 to 09:05 (300 s)."""
         count_df = preprocessed["storage"].read_count_table(preprocessed["metadata"])
         row = count_df.filter("source = 'A' AND target = 'B'").collect()[0]
         assert (row.total_duration, row.min_duration, row.max_duration) == (300, 300, 300)
         assert row.sum_squared_duration == 300 ** 2
 
     def test_duration_bounds(self, preprocessed):
-        """min_duration <= max_duration and both >= 0 for every pair type."""
+        """For every activity pair, 0 <= min_duration <= max_duration."""
         count_df = preprocessed["storage"].read_count_table(preprocessed["metadata"])
         for row in count_df.collect():
             pair = f"({row.source},{row.target})"
@@ -332,7 +335,7 @@ class TestLastCheckedTable:
         assert actual == expected
 
     def test_entries_correspond_to_pairs(self, preprocessed):
-        """Every last-checked entry must map to a pair in the Pairs Index."""
+        """Every last-checked entry corresponds to a pair in the Pairs Index."""
         pairs_df = _read_pairs_df(preprocessed)
         lc_df = preprocessed["storage"].read_last_checked_table(preprocessed["metadata"])
 

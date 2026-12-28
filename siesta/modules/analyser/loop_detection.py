@@ -1,3 +1,9 @@
+"""Detect loops in the traces of a log and report their support and cost.
+
+Three kinds of loop are detected per group (by default, per trace): self-loops, non-self-loops
+(minimal cycles) and maximal repeated patterns. For each loop, the number of events and the time
+that it consumes are also measured.
+"""
 from pyspark.sql import DataFrame, functions as F
 from pyspark.sql.types import ArrayType, StructType, StructField, StringType, IntegerType, DoubleType
 from typing import Optional, Union
@@ -10,9 +16,10 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# UDF schema: each detected loop occurrence for one group (trace) is a struct
-# carrying both presence (pattern/loop_type) and cost (how much of the trace
-# it consumes, in events and in time).
+# UDF Output Schema
+# Each loop detected in one group (trace) is a struct that records both its presence
+# (pattern and loop_type) and its cost (the share of the trace that it consumes, in
+# events and in time).
 # ---------------------------------------------------------------------------
 
 _LOOP_SCHEMA = ArrayType(StructType([
@@ -21,20 +28,20 @@ _LOOP_SCHEMA = ArrayType(StructType([
     StructField("occurrences", IntegerType(), False),
     StructField("events_consumed", IntegerType(), False),
     StructField("time_consumed_sec", DoubleType(), False),
-    # Relative to the group's own sequence (the trace, for the default
-    # trace_id grouping) - null when the denominator (length/span) is zero.
+    # Relative to the sequence of the group (the trace, under the default trace_id
+    # grouping); null when the denominator (length or time span) is zero or unknown.
     StructField("pct_trace_events", DoubleType(), True),
     StructField("pct_trace_time", DoubleType(), True),
 ]))
 
 
 def _merge_intervals(intervals: list) -> list:
-    """Merge (start, end) position intervals (inclusive) that share a position.
+    """Merge inclusive (start, end) position intervals that share at least one position.
 
-    Two occurrences that share a boundary position (e.g. self-loop instances
-    (0,1) and (1,2) in "A A A", both covering the middle A) must not have that
-    shared position double-counted in events_consumed - merging first and then
-    measuring the merged spans is what gives the "merged, not summed" cost.
+    Two occurrences that share a boundary position, such as the self-loop instances
+    (0, 1) and (1, 2) in "A A A", which both cover the middle A, must not have that
+    position counted twice in ``events_consumed``. The cost is therefore measured on
+    the merged intervals rather than summed over the occurrences.
     """
     if not intervals:
         return []
@@ -49,7 +56,10 @@ def _merge_intervals(intervals: list) -> list:
 
 
 def _interval_cost(intervals: list, timestamps: list) -> tuple:
-    """events_consumed, time_consumed_sec for a set of already-merged intervals."""
+    """Return ``(events_consumed, time_consumed_sec)`` for a list of merged intervals.
+
+    The time is ``None`` if any interval boundary lacks a timestamp.
+    """
     events = sum(e - s + 1 for s, e in intervals)
     time_sec = 0.0
     has_time = True
@@ -63,18 +73,27 @@ def _interval_cost(intervals: list, timestamps: list) -> tuple:
 
 
 def _find_repeated_patterns(activities: list, max_len: int) -> list:
-    """Maximal-only search for contiguous blocks of length 2..max_len that recur
-    at least twice, non-overlapping, within the trace.
+    """Find the maximal contiguous blocks of length 2 to ``max_len`` that recur in the trace.
 
-    For each length L, every contiguous window is hashed to its start
-    positions; a window with >=2 non-overlapping occurrences (chosen greedily
-    left-to-right) becomes a candidate. Pure single-activity windows are
-    skipped - that case is self_loop's domain, not this one's.
+    A block qualifies if it occurs at least twice without overlap. For each length L,
+    every contiguous window is mapped to its start positions, and a window with at
+    least two non-overlapping occurrences, selected greedily from left to right,
+    becomes a candidate. Windows that consist of a single repeated activity are
+    skipped, because self-loop detection covers that case.
 
-    Maximality: a shorter candidate is dropped when a longer kept candidate
-    contains it at a fixed offset with the exact same occurrence count and the
-    same (offset-shifted) start positions - i.e. the longer pattern already
-    explains the repetition completely, so the shorter one adds nothing.
+    Maximality: a shorter candidate is discarded if a longer retained candidate
+    contains it at a fixed offset, with the same number of occurrences and the same
+    start positions shifted by that offset. In that case the longer pattern fully
+    accounts for the repetition.
+
+    Args:
+        activities: The activities of the trace, ordered by position.
+        max_len: Maximum block length; the effective maximum is also limited to half
+            the trace length.
+
+    Returns:
+        A list of dictionaries with keys ``length``, ``pattern`` (a tuple of
+        activities) and ``starts`` (the selected start positions).
     """
     n = len(activities)
     candidates = []
@@ -115,24 +134,30 @@ def _find_repeated_patterns(activities: list, max_len: int) -> list:
 
 
 def _find_loops(sequence, max_pattern_length: int) -> list:
-    """Detect self-loops, non-self-loops and (optionally) repeated patterns in
-    an ordered activity sequence, with per-trace occurrence and cost data.
+    """Detect the loops of one group's event sequence, with occurrence and cost data.
 
-    A self-loop is an activity immediately followed by itself; occurrences that
-    share a position (three or more repeats in a row) are merged before their
-    cost is measured, so "A A A" yields one self-loop entry with 2 occurrences
-    but events_consumed=3 (not 4 - the shared middle event is not double-counted).
+    A self-loop is an activity immediately followed by itself. Occurrences that share
+    a position (three or more consecutive repetitions) are merged before their cost is
+    measured, so "A A A" yields one self-loop entry with 2 occurrences and
+    ``events_consumed`` equal to 3 rather than 4, because the shared middle event is
+    counted once.
 
-    A non-self-loop is a minimal cycle A -> ... -> A where A does not recur in
-    the body; multiple instances of the same cycle pattern in one trace are
-    collected together and their cost merged the same way.
+    A non-self-loop is a minimal cycle A -> ... -> A in which A does not occur in the
+    body. All instances of the same cycle in one trace are collected into one entry,
+    and their cost is merged in the same way.
 
-    A repeated pattern is any contiguous block of length 2..max_pattern_length
-    that recurs verbatim, non-overlapping, at least twice - reported only when
-    maximal (see _find_repeated_patterns). max_pattern_length <= 0 disables
-    this search entirely.
+    A repeated pattern is a contiguous block of length 2 to ``max_pattern_length``
+    that recurs verbatim at least twice without overlap; only maximal patterns are
+    reported (see ``_find_repeated_patterns``). A ``max_pattern_length`` below 2
+    disables this search.
 
-    Returns a list of dicts, at most one per (pattern, loop_type).
+    Args:
+        sequence: Rows with fields activity, position and start_timestamp, in any order.
+        max_pattern_length: Maximum length of a repeated pattern.
+
+    Returns:
+        A list of dictionaries matching ``_LOOP_SCHEMA``, with at most one entry per
+        (pattern, loop_type).
     """
     if not sequence or len(sequence) < 2:
         return []
@@ -164,7 +189,7 @@ def _find_loops(sequence, max_pattern_length: int) -> list:
             ),
         })
 
-    # --- self-loops: a immediately followed by a ---
+    # --- Self-loops: a is immediately followed by a. ---
     self_raw = defaultdict(list)
     for i in range(n - 1):
         if activities[i] == activities[i + 1]:
@@ -172,7 +197,7 @@ def _find_loops(sequence, max_pattern_length: int) -> list:
     for pattern, intervals in self_raw.items():
         emit(pattern, "self_loop", intervals)
 
-    # --- non-self-loops: minimal cycles A -> ... -> A ---
+    # --- Non-self-loops: minimal cycles A -> ... -> A. ---
     nsl_raw = defaultdict(list)
     for i in range(n - 1):
         for j in range(i + 2, n):
@@ -182,7 +207,7 @@ def _find_loops(sequence, max_pattern_length: int) -> list:
     for pattern, intervals in nsl_raw.items():
         emit(pattern, "non_self_loop", intervals)
 
-    # --- repeated patterns: verbatim recurring blocks, maximal-only ---
+    # --- Repeated patterns: maximal blocks that recur verbatim. ---
     if max_pattern_length and max_pattern_length >= 2:
         for candidate in _find_repeated_patterns(activities, max_pattern_length):
             pattern = " -> ".join(candidate["pattern"])
@@ -196,7 +221,7 @@ _find_loops_udf = F.udf(_find_loops, _LOOP_SCHEMA)
 
 
 # ---------------------------------------------------------------------------
-# Public entry point
+# Public Entry Point
 # ---------------------------------------------------------------------------
 
 def compute_loop_detection(
@@ -212,71 +237,72 @@ def compute_loop_detection(
     with_time_stats: bool = True,
     with_distribution: bool = False,
 ) -> dict:
-    """Detect loops in an indexed event log using distributed Spark processing.
+    """Detect loops in an indexed event log with distributed Spark processing.
 
     Args:
-        events_df: Sequence table DataFrame (activity, trace_id, position,
-                   start_timestamp, attributes).
-        grouping_key: Attribute key(s) to group by instead of trace_id. A string
-                      means a single attribute key; a list means a composite key.
-                      None defaults to trace_id grouping.
-        grouping_value: Optional value(s) to keep after extracting the group
-                        column. Rows whose group column value is not in this list
-                        are dropped before detection. For a composite key, supply
-                        a dict mapping each key to its allowed value(s).
-        support_threshold: Fraction [0, 1] threshold; None = no filtering.
-        filter_out: When True, keeps loops with support <= threshold (rare).
-                    When False (default), keeps loops with support >= threshold
-                    (frequent).
-        top_k: Keep only the k most-supported loops (applied after threshold
-               filtering, across all loop types together). None = keep all.
-        trace_based: When True and grouping by trace_id, adds a trace_ids field
-                     to each loop entry listing the traces that contain it.
-        max_pattern_length: Longest repeated-pattern block to search for (an int
-                            length, or "auto" to derive
-                            clamp(round(avg_group_length / 2), 2, 8) from the
-                            data). A pattern needs two non-overlapping copies,
-                            so half the average length is the natural ceiling.
-        include_repeats: When False, skip the repeated-pattern search entirely
-                         (self-loops and non-self-loops are always detected).
-        with_time_stats: When True (default), include per-pattern occurrence/
-                         cost statistics (avg/median events, time, and their
-                         share of the trace). When False, entries carry only
-                         pattern/support/group_count, and the more expensive
-                         percentile aggregations are skipped.
-        with_distribution: When True, additionally emit the spread of the
-                           per-trace time consumed by each pattern - min, p10,
-                           p25, p50, p75, p90, max and population stddev, both in
-                           absolute seconds (time_dist_*) and as a share of the
-                           trace's duration (pct_time_dist_*). Opt-in and
-                           strictly additive; requires with_time_stats.
+        events_df: Sequence table DataFrame with columns activity, trace_id, position,
+            start_timestamp and attributes.
+        grouping_key: Attribute key or keys to group by instead of trace_id. A string
+            denotes a single key and a list denotes a composite key; ``None`` selects
+            trace_id.
+        grouping_value: Optional value or values to retain after the group column is
+            extracted; events whose group value is not among them are removed before
+            detection. For a composite key, a dictionary that maps each key to its
+            permitted value or values is expected.
+        support_threshold: Support threshold as a fraction in [0, 1]; ``None`` disables
+            the filtering.
+        filter_out: If ``True``, loops with support at most the threshold (rare loops)
+            are kept. If ``False`` (the default), loops with support at least the
+            threshold (frequent loops) are kept.
+        top_k: Number of loops with the highest support to keep, applied after the
+            threshold filter and across all loop types; ``None`` keeps all loops.
+        trace_based: Whether to add a ``trace_ids`` field listing the traces that
+            contain each loop. It applies only when grouping by trace_id.
+        max_pattern_length: Maximum length of a repeated pattern, as an integer, or
+            ``"auto"`` to derive ``clamp(round(avg_group_length / 2), 2, 8)`` from the
+            data. Since a pattern requires two non-overlapping copies, half the average
+            group length is the natural upper limit.
+        include_repeats: Whether to search for repeated patterns. Self-loops and
+            non-self-loops are always detected.
+        with_time_stats: Whether to include the occurrence and cost statistics of each
+            pattern (average and median events, time and their share of the trace).
+            If ``False``, each entry contains only pattern, support and group_count,
+            and the more expensive percentile aggregations are skipped.
+        with_distribution: Whether to add the distribution of the per-trace time
+            consumed by each pattern: minimum, p10, p25, p50, p75, p90, maximum and
+            population standard deviation, both in seconds and as a share of the trace
+            duration. The option only adds fields and requires ``with_time_stats``.
 
     Returns:
-        Dict with keys:
-            total_groups      - number of distinct groups evaluated
-            grouping_key      - effective grouping key(s) used
-            self_loops        - list of loop dicts, sorted by support desc
-            non_self_loops    - list of loop dicts, sorted by support desc
-            repeated_patterns - list of loop dicts, sorted by support desc
+        A dictionary with the following keys:
 
-        Each loop dict contains:
-            pattern      - activity name (self-loop) or "A -> B -> ... -> A"
-            support      - fraction of groups containing the loop [0, 1]
-            group_count  - absolute count of groups
-            trace_ids    - list of trace IDs (only when trace_based=True and
-                           grouping by trace_id)
-            (when with_time_stats=True, additionally:)
-            avg_occurrences, avg/median_events_consumed,
-            avg/median_pct_trace_events, avg/median_time_consumed_sec,
-            avg/median_pct_trace_time - see module docstring semantics in
-                                        _find_loops for what these measure.
-            avg/median_time_consumed_human - the *_sec values rendered by
-                                        duration_format.format_duration (e.g.
-                                        "2.5h").
-            (when with_distribution=True, the time_distribution_sec dict is
-             mirrored by a time_distribution_human dict of the same keys.)
+            total_groups      - number of distinct groups evaluated.
+            grouping_key      - effective grouping key or keys.
+            self_loops        - list of loop entries, sorted by descending support.
+            non_self_loops    - list of loop entries, sorted by descending support.
+            repeated_patterns - list of loop entries, sorted by descending support.
+
+        Each loop entry is a dictionary with the following keys:
+
+            pattern      - activity name (self-loop) or "A -> B -> ... -> A".
+            support      - fraction of groups that contain the loop, in [0, 1].
+            group_count  - number of groups that contain the loop.
+            trace_ids    - list of trace identifiers (only if ``trace_based`` is set
+                           and the grouping is by trace_id).
+
+        If ``with_time_stats`` is set, each entry additionally contains
+        avg_occurrences, avg/median_events_consumed, avg/median_pct_trace_events,
+        avg/median_time_consumed_sec and avg/median_pct_trace_time (see
+        ``_find_loops`` for their meaning), as well as
+        avg/median_time_consumed_human, the ``*_sec`` values formatted by
+        ``duration_format.format_duration`` (for example ``"2.5h"``).
+
+        If ``with_distribution`` is also set, each entry contains the dictionaries
+        time_distribution_sec, time_distribution_human (the same keys, formatted) and
+        pct_trace_time_distribution, each with keys min, p10, p25, p50, p75, p90, max
+        and stddev.
     """
-    # --- 1. Resolve grouping columns ---
+    # --- 1. Resolution of the grouping columns ---
     keys = [] if grouping_key is None else (
         [grouping_key] if isinstance(grouping_key, str) else list(grouping_key)
     )
@@ -289,26 +315,32 @@ def compute_loop_detection(
         group_cols = []
         for key in keys:
             if key in existing_cols:
-                group_cols.append(key)           # top-level column (e.g. activity)
+                group_cols.append(key)           # Top-level column, for example activity.
             else:
                 col_name = f"_grp_{key}"
                 events_df = events_df.withColumn(col_name, F.col("attributes").getItem(key))
                 group_cols.append(col_name)
 
-    # --- 2. Grouping-value filter ---
+    # --- 2. Group-value filter ---
     if grouping_value is not None:
         if isinstance(grouping_value, dict):
-            # Multi-key case: {key: value(s)}
+            # Composite key: a mapping from each key to its permitted value or values. Each
+            # key must be one of the grouping keys; its column is either a top-level column
+            # or the attribute column extracted in step 1.
+            key_cols = dict(zip(keys or ["trace_id"], group_cols))
+            unknown = [key for key in grouping_value if key not in key_cols]
+            if unknown:
+                raise ValueError(f"grouping_value refers to keys that are not grouping keys: {unknown}")
             for key, vals in grouping_value.items():
-                col_name = f"_grp_{key}"
+                col_name = key_cols[key]
                 allowed = [vals] if isinstance(vals, str) else list(vals)
                 events_df = events_df.filter(F.col(col_name).isin(allowed))
         else:
-            # Single key: string or list of strings applied to the first group col
+            # Single key: a string or a list of strings, applied to the first group column.
             allowed = [grouping_value] if isinstance(grouping_value, str) else list(grouping_value)
             events_df = events_df.filter(F.col(group_cols[0]).isin(allowed))
 
-    # --- 3. Count total groups ---
+    # --- 3. Number of groups ---
     total_groups = events_df.select(*group_cols).distinct().count()
 
     empty_result = {
@@ -321,7 +353,7 @@ def compute_loop_detection(
     if total_groups == 0:
         return empty_result
 
-    # --- 3.5. Resolve the repeated-pattern length cap ---
+    # --- 3.5. Maximum length of repeated patterns ---
     effective_max_len = 0
     if include_repeats:
         if isinstance(max_pattern_length, str):
@@ -335,7 +367,7 @@ def compute_loop_detection(
         else:
             effective_max_len = int(max_pattern_length)
 
-    # --- 4. Collect ordered sequences per group and detect loops via UDF ---
+    # --- 4. Collection of the sequence of each group and loop detection by UDF ---
     seq_df = events_df.groupBy(*group_cols).agg(
         F.collect_list(
             F.struct(F.col("activity"), F.col("position"), F.col("start_timestamp"))
@@ -344,8 +376,8 @@ def compute_loop_detection(
 
     loops_df = seq_df.withColumn("loops", _find_loops_udf(F.col("sequence"), F.lit(effective_max_len)))
 
-    # Explode: one row per (group, loop_pattern, loop_type) - already unique per
-    # group since _find_loops emits at most one entry per (pattern, loop_type).
+    # Explode to one row per (group, pattern, loop_type). The rows are unique per group,
+    # because _find_loops emits at most one entry per (pattern, loop_type).
     loop_cols = ["pattern", "loop_type", "occurrences", "events_consumed",
                  "time_consumed_sec", "pct_trace_events", "pct_trace_time"]
     exploded = (
@@ -355,7 +387,7 @@ def compute_loop_detection(
     )
     exploded.cache()
 
-    # --- 5. Aggregate: count groups per loop, plus cost statistics ---
+    # --- 5. Aggregation of the group count and cost statistics per loop ---
     agg_exprs = [F.count("*").alias("group_count")]
     if with_time_stats:
         agg_exprs += [
@@ -391,19 +423,19 @@ def compute_loop_detection(
         .withColumn("support", F.col("group_count") / F.lit(total_groups))
     )
 
-    # --- 6. Apply support threshold ---
+    # --- 6. Support threshold ---
     if support_threshold is not None:
         if filter_out:
             result_df = result_df.filter(F.col("support") <= F.lit(support_threshold))
         else:
             result_df = result_df.filter(F.col("support") >= F.lit(support_threshold))
 
-    # --- 7. Sort and limit ---
+    # --- 7. Ordering and truncation ---
     result_df = result_df.orderBy(F.col("support").desc())
     if top_k is not None:
         result_df = result_df.limit(top_k)
 
-    # --- 8. Collect to driver and build output dict ---
+    # --- 8. Collection on the driver and construction of the output dictionary ---
     rows = result_df.collect()
     exploded.unpersist()
 

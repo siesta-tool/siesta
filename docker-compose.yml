@@ -1,5 +1,7 @@
 # The Siesta images are pulled from Docker Hub (balaktsis/siesta-api, balaktsis/siesta-spark,
 # published with each release) and built from siesta/dockerbase/ only if they cannot be pulled.
+# The web UI, balaktsis/siesta-ui, comes from the siesta-ui repository and is only pulled:
+#   docker compose up -d siesta-api siesta-ui      # then open http://localhost:3000
 # After changing a Dockerfile or a requirements.txt, rebuild them locally; the Spark image
 # first, since the API image is built on top of it (FROM balaktsis/siesta-spark:latest):
 #   docker compose build spark-master && docker compose build siesta-api
@@ -16,6 +18,10 @@ services:
       context: .
       dockerfile: siesta/dockerbase/API/API.dockerfile
     init: true
+    # Docker creates a missing ./output as root, but the API runs as UID 1001 and writes its
+    # result files there. Starts as root to make the directory writable, then runs as UID 1001.
+    user: root
+    entrypoint: ['sh', '-c', 'chmod a+rwx /workspace/output && exec gosu 1001 /usr/local/bin/siesta-api-entrypoint.sh']
     working_dir: /workspace
     environment:
       - SIESTA_PROJECT_ROOT=/workspace
@@ -27,13 +33,14 @@ services:
       - SPARK_USER=spark
       - MPLCONFIGDIR=/tmp/matplotlib
       - SPARK_IVY_DIR=/tmp/.ivy2
+      # Browser origins allowed to call the API, comma-separated. Not needed for the siesta-ui
+      # service below, whose server makes the calls; only for a UI served elsewhere.
+      - SIESTA_CORS_ORIGINS=${SIESTA_CORS_ORIGINS:-}
     volumes:
       - .:/workspace
       - spark-ivy-cache:/tmp/.ivy2
       - ./output:/workspace/output
     depends_on:
-      output-permissions:
-        condition: service_completed_successfully
       spark-master:
         condition: service_started
       spark-worker:
@@ -48,15 +55,21 @@ services:
       - '8000:8000'
       - '4040:4040'
 
-  # One-shot: Docker creates a missing ./output as root, but the API runs as UID 1001 and
-  # writes its result files there. Makes the directory writable, then exits.
-  output-permissions:
-    image: balaktsis/siesta-api:latest
-    user: root
-    entrypoint: ['chmod', 'a+rwx', '/workspace/output']
-    network_mode: none
-    volumes:
-      - ./output:/workspace/output
+  # The web UI (github.com/siesta-tool/siesta-ui), on http://localhost:3000. Its server calls
+  # the API over siesta-net, so the API needs no CORS setting for it. Pulled only: it is built
+  # in its own repository.
+  siesta-ui:
+    container_name: siesta-ui
+    image: balaktsis/siesta-ui:latest
+    environment:
+      - SIESTA_API_URL=http://siesta-api:8000
+    depends_on:
+      siesta-api:
+        condition: service_started
+    networks:
+      - siesta-net
+    ports:
+      - '${SIESTA_UI_PORT:-3000}:3000'
 
   spark-master:
     container_name: spark-master
@@ -84,7 +97,6 @@ services:
     ports:
       - '7077:7077'
       - '8085:8085'
-      - '8084:8081'
 
   spark-worker:
     container_name: spark-worker
@@ -131,7 +143,7 @@ services:
       - --webui-port
       - '8083'
     ports:
-      - '9084:9084'
+      - '8083:8083'
     networks:
       - siesta-net
 

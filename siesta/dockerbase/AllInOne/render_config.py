@@ -1,21 +1,20 @@
 #!/usr/bin/python3.12
-"""Render the Siesta system config and the supervisord config from environment variables.
+"""Generate the Siesta system configuration and the supervisord configuration from environment variables.
 
-Runs as root from the container entrypoint, before supervisord starts, and exits
-non-zero (stopping the container) on invalid settings.
+The script runs as root from the container entrypoint, before supervisord starts, and exits
+with a non-zero status (which stops the container) if a setting is invalid.
 
-Exposure rule: every service has a SIESTA_*_PORT variable. When it is set, the
-service listens on 0.0.0.0:<port> (reachable from outside the container once the
-port is published, or directly with --network host). When it is not set, the
-service listens on 127.0.0.1:<internal default> and is only reachable inside the
-container.
+Port exposure: each service has a SIESTA_*_PORT variable. If the variable is set, the service
+listens on 0.0.0.0:<port>, which is reachable from outside the container once the port is
+published or when the container uses the host network. Otherwise the service listens on
+127.0.0.1:<internal default port> and is reachable only from inside the container.
 
 SIESTA_SPARK_MASTER selects where Spark runs:
-  local[*] / local[N]  (default local[*]) inside the API process, no Spark daemons;
-  embedded             a Spark master + worker in this container, used by the API;
-  spark://host:port    an external Spark standalone cluster.
-SIESTA_S3_ENDPOINT sets the S3 endpoint Siesta and its executors use (default: the
-in-container MinIO, which external executors cannot resolve).
+  local[*] / local[N]  (default local[*]) within the API process, without Spark daemons;
+  embedded             on a Spark master and worker started in this container;
+  spark://host:port    on an external Spark standalone cluster.
+SIESTA_S3_ENDPOINT sets the S3 endpoint used by Siesta and its executors. The default is the
+MinIO instance in the container, whose address external executors cannot resolve.
 """
 import json
 import os
@@ -25,7 +24,7 @@ import sys
 SIESTA_CONFIG = os.environ.get("SIESTA_CONFIG", "/etc/siesta/siesta.config.json")
 SUPERVISORD_CONF = "/etc/supervisor/supervisord.conf"
 
-# name -> (environment variable, internal default port)
+# Service name -> (environment variable of its port, internal default port).
 SERVICES = {
     "api":            ("SIESTA_API_PORT",             8000),
     "spark_ui":       ("SIESTA_SPARK_UI_PORT",        4040),
@@ -41,27 +40,35 @@ EMBEDDED_SERVICES = {"spark_master", "spark_master_ui", "spark_worker_ui"}
 LOCAL_MASTER = re.compile(r"^local(\[(\*|[1-9][0-9]*)\])?$")
 EXTERNAL_MASTER = re.compile(r"^spark://[^\s/]+:[0-9]+(,[^\s/]+:[0-9]+)*$")
 
-# Keys wired to the container; a SIESTA_CONFIG_OVERRIDE file cannot change them.
+# Configuration keys determined by the container, which a SIESTA_CONFIG_OVERRIDE file cannot change.
 MANAGED_KEYS = {"s3_access_key", "s3_secret_key", "api", "spark_master"}
 
 
 def env(name: str, default: str = "") -> str:
+    """Return the stripped value of an environment variable, or ``default`` if it is unset or blank."""
     return os.environ.get(name, "").strip() or default
 
 
 def fail(msg: str) -> None:
+    """Report a configuration error on standard error and exit with status 1."""
     print(f"[siesta] configuration error: {msg}", file=sys.stderr)
     sys.exit(1)
 
 
 def parse_port(name: str, value: str) -> int:
+    """Return ``value`` as a port number, or fail if it is not an integer in the range 1-65535."""
     if not value.isdigit() or not 1 <= int(value) <= 65535:
         fail(f"{name}: '{value}' is not a port number (1-65535)")
     return int(value)
 
 
 def spark_master() -> str:
-    """SIESTA_SPARK_MASTER, validated: local[*] / local[N], 'embedded' or spark://host:port."""
+    """Return the validated value of SIESTA_SPARK_MASTER.
+
+    Returns:
+        ``local[*]``, ``local[N]``, ``"embedded"`` (case-insensitive in the variable) or a
+        ``spark://host:port`` URL; the script fails on any other value.
+    """
     master = env("SIESTA_SPARK_MASTER", "local[*]")
     if master.lower() == "embedded":
         return "embedded"
@@ -71,8 +78,15 @@ def spark_master() -> str:
 
 
 def resolve_ports(embedded: bool) -> dict:
-    """Return {service: (bind_address, port, exposed)} for the services that run,
-    and check for clashes."""
+    """Determine the bind address and port of each service that runs, and check for port conflicts.
+
+    The services of the embedded Spark cluster are omitted unless ``embedded`` is set. The
+    Spark driver and block manager ports (SPARK_DRIVER_PORT, SPARK_BLOCKMANAGER_PORT), if
+    set, are included in the conflict check.
+
+    Returns:
+        A mapping ``{service: (bind_address, port, exposed)}``.
+    """
     resolved = {}
     for service, (var, default) in SERVICES.items():
         value = env(var)
@@ -98,6 +112,17 @@ def resolve_ports(embedded: bool) -> dict:
 
 
 def siesta_config(ports: dict, master: str) -> dict:
+    """Build the Siesta system configuration.
+
+    The configuration consists of the container defaults, overridden by the keys of the
+    optional SIESTA_CONFIG_OVERRIDE file except those in ``MANAGED_KEYS``. The managed keys are
+    also added to ``locked_keys``. Warnings are printed if an external Spark master is used
+    with settings that its executors cannot reach.
+
+    Args:
+        ports: The resolved services, as returned by ``resolve_ports``.
+        master: The validated Spark master, as returned by ``spark_master``.
+    """
     user = env("MINIO_ROOT_USER", "minioadmin")
     password = env("MINIO_ROOT_PASSWORD", "minioadmin")
     if len(user) < 3:
@@ -106,9 +131,9 @@ def siesta_config(ports: dict, master: str) -> dict:
         fail("MINIO_ROOT_PASSWORD must be at least 8 characters")
 
     api_bind, api_port, _ = ports["api"]
-    # Spark sizing keys (spark_driver_memory, ...) are deliberately absent:
-    # sparkManager.py prefers config keys over SPARK_* env vars, and the env vars
-    # are the documented way to size this container.
+    # The Spark sizing keys (spark_driver_memory, etc.) are omitted intentionally: in
+    # siesta.core.config, configuration keys take precedence over the SPARK_* environment
+    # variables, which are the documented means of sizing this container.
     config = {
         "App Name": "Siesta Framework",
         "storage_type": "s3",
@@ -142,8 +167,12 @@ def siesta_config(ports: dict, master: str) -> dict:
                 continue
             config[key] = value
 
+    # Locking the managed keys prevents the API (/system/update) from changing them as well.
+    config["locked_keys"] = sorted(MANAGED_KEYS | set(config.get("locked_keys") or []))
+
     if master.startswith("spark://"):
-        # External executors must reach the driver and the S3 endpoint from outside.
+        # External executors must be able to reach the driver and the S3 endpoint from outside
+        # the container.
         if not env("SPARK_DRIVER_HOST"):
             print("[siesta] warning: external Spark master without SPARK_DRIVER_HOST; "
                   "executors will not be able to reach the driver", file=sys.stderr)
@@ -155,22 +184,30 @@ def siesta_config(ports: dict, master: str) -> dict:
 
 
 def spark_submit_args(ports: dict) -> str:
-    """Extra spark-submit options for the API's driver (via PYSPARK_SUBMIT_ARGS)."""
+    """Return the additional spark-submit options of the API driver, passed via PYSPARK_SUBMIT_ARGS."""
     args = [f"--conf spark.ui.port={ports['spark_ui'][1]}"]
-    # With SPARK_DRIVER_HOST set, sparkManager.py binds the driver to 0.0.0.0 and
-    # advertises that host (distributed execution). Otherwise keep it on loopback.
+    # If SPARK_DRIVER_HOST is set, sparkManager.py binds the driver to 0.0.0.0 and advertises
+    # that host for distributed execution; otherwise the driver is confined to the loopback
+    # interface.
     if not env("SPARK_DRIVER_HOST"):
         args += ["--conf spark.driver.host=127.0.0.1", "--conf spark.driver.bindAddress=127.0.0.1"]
     return " ".join(args + ["pyspark-shell"])
 
 
 def supervisord_config(ports: dict, embedded: bool) -> str:
+    """Return the supervisord configuration for MinIO, the embedded Spark cluster (if enabled) and the API.
+
+    Args:
+        ports: The resolved services, as returned by ``resolve_ports``.
+        embedded: Whether to start a Spark master and worker in the container.
+    """
     minio_bind, minio_port, _ = ports["minio"]
     console_bind, console_port, _ = ports["minio_console"]
-    # Spark web UIs bind to SPARK_LOCAL_IP (0.0.0.0 when unset), per process.
+    # Each Spark process binds its web UI to its own SPARK_LOCAL_IP (0.0.0.0 if unset).
     driver_ui_ip = ports["spark_ui"][0]
 
     def program(name, command, priority, extra_env="", extra=""):
+        """Return a supervisord program section that runs ``command`` as the spark user."""
         environment = 'HOME="/home/spark"' + (f",{extra_env}" if extra_env else "")
         return f"""
 [program:{name}]
@@ -246,6 +283,7 @@ serverurl=unix:///tmp/supervisor.sock
 
 
 def main() -> None:
+    """Write both configuration files and print a summary of the Spark mode and service addresses."""
     master = spark_master()
     embedded = master == "embedded"
     ports = resolve_ports(embedded)
@@ -255,7 +293,7 @@ def main() -> None:
     with open(SIESTA_CONFIG, "w") as f:
         json.dump(config, f, indent=2)
     os.chmod(SIESTA_CONFIG, 0o640)
-    os.chown(SIESTA_CONFIG, 0, 185)  # root:spark, the API runs as spark
+    os.chown(SIESTA_CONFIG, 0, 185)  # Owner root, group spark (gid 185), because the API runs as the spark user.
 
     with open(SUPERVISORD_CONF, "w") as f:
         f.write(supervisord_config(ports, embedded))

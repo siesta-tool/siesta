@@ -78,13 +78,10 @@ def render_query_response(response: dict, method: str) -> None:
 
     if method == "statistics" and isinstance(response, dict):
         stats_rows = []
-        for pattern, details in response.items():
-            if pattern == "code" or pattern == "message":
-                continue
-            if isinstance(details, dict):
-                row = {"pattern": pattern}
-                row.update({k: v for k, v in details.items() if k != "code"})
-                stats_rows.append(row)
+        for pair in response.get("pairs", []):
+            row = {"pattern": f"{pair['source']},{pair['target']}"}
+            row.update({k: v for k, v in pair.items() if k not in ("source", "target")})
+            stats_rows.append(row)
         if stats_rows:
             st.subheader("Statistics summary")
             if response.get("time") is not None:

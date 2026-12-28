@@ -1,12 +1,14 @@
 """
-Pure-Python tests for the pm4py DFG-only process model pipeline.
+Unit tests for the pm4py stage of the process model pipeline.
 
-No Spark, no MinIO - constructs a pm4py DFG by hand (bypassing
-process_model._compute_dfg_dict) and asserts that discovering a process tree
-purely from the DFG (variant=Variants.IMd), then converting to a Petri net and to
-BPMN, produces valid, non-empty structures. This isolates pm4py-API-correctness
-testing from Spark/S3 infrastructure, so it also catches pm4py-version-upgrade
-breakage independently of everything else.
+A directly-follows graph is constructed by hand, bypassing
+``process_model._compute_dfg_dict``. The tests verify that a process tree is
+discovered from the DFG alone (``variant=Variants.IMd``) and that its conversion
+to a Petri net and to BPMN yields valid, non-empty structures. Isolating the pm4py
+API from the Spark and S3 infrastructure allows incompatibilities introduced by
+pm4py upgrades to be detected independently.
+
+Requires neither Spark nor MinIO.
 """
 from pm4py.objects.dfg.obj import DFG
 from pm4py.objects.conversion.process_tree import converter as pt_converter
@@ -20,6 +22,7 @@ END_ACTS = {"C": 5}
 
 
 def _leaf_labels(node) -> set[str]:
+    """Return the labels of all labelled leaves of a process tree."""
     if not node.children:
         return {node.label} if node.label else set()
     labels: set[str] = set()
@@ -47,7 +50,7 @@ def test_process_tree_to_petri_net():
     labels = {t.label for t in net.transitions if t.label is not None}
     assert labels == {"A", "B", "C"}
 
-    # Markings must reference actual places of this net (not just look right when printed).
+    # The markings must reference place objects of this net, not merely places with matching names.
     assert all(place in net.places for place in im)
     assert all(place in net.places for place in fm)
 
@@ -69,8 +72,8 @@ def test_process_tree_to_bpmn():
 
 
 def test_dfg_object_accepts_our_aggregated_shape():
-    """Sanity check that our own dict shape (as produced by _compute_dfg_dict) is
-    exactly what pm4py's DFG constructor expects - dict[(source, target)] -> count.
+    """The dictionary shape produced by ``_compute_dfg_dict`` is accepted unchanged
+    by the pm4py ``DFG`` constructor, i.e. ``dict[(source, target)] -> count``.
     """
     dfg_obj = DFG(graph=DFG_GRAPH, start_activities=START_ACTS, end_activities=END_ACTS)
     assert dict(dfg_obj.graph) == DFG_GRAPH

@@ -1,20 +1,31 @@
+"""
+Manager module: administration of storage namespaces and logs, and ad-hoc SQL queries over the
+stored tables of a log.
+"""
 import json
 import re
+import threading
 from typing import Annotated, Any, Dict
 
 from fastapi import Body, Query
 from pydantic import BaseModel, ConfigDict, Field
-from pyspark.sql import SparkSession
 
-from siesta.core.config import get_system_config
-from siesta.core.interfaces import SiestaModule, StorageManager
+from siesta.api.contract import (
+    AdHocQueryResponse, DeleteLogResponse, DeleteNamespaceResponse, LogMetadataResponse, NamespacesResponse,
+    TablesResponse,
+)
+from siesta.core.interfaces import SiestaModule
 from siesta.core.sparkManager import get_spark_session
-from siesta.core.storageFactory import get_storage_manager
+from siesta.core.taskManager import log_lock, waiting_for
 from siesta.model.StorageModel import MetaData
 
 import logging
 
 logger = logging.getLogger(__name__)
+
+# Ad-hoc queries are serialised, because the temporary views they register have the same names
+# for every log.
+_views_lock = threading.Lock()
 
 # Only read-only statements are allowed through the ad-hoc query endpoint, since it
 # runs directly against Spark SQL views backed by the storage tables.
@@ -22,6 +33,7 @@ _READ_ONLY_SQL = re.compile(r"^(SELECT|WITH|SHOW|DESCRIBE|EXPLAIN)\b", re.IGNORE
 
 
 class AdHocQueryConfig(BaseModel):
+    """Request model of an ad-hoc SQL query."""
     model_config = ConfigDict(extra="allow")
     log_name: str = Field("example_log", description="Name of the indexed log to query")
     storage_namespace: str = Field("siesta", description="Storage namespace")
@@ -33,28 +45,23 @@ DEFAULT_ADHOC_QUERY_CONFIG: Dict[str, Any] = AdHocQueryConfig(sql="SELECT 1").mo
 
 
 class Manager(SiestaModule):
-
-    name = "manager"
-    version = "1.0.0"
-    spark: SparkSession
-    storage: StorageManager
-    siesta_config: Dict[str, Any]
+    """Administration of storage namespaces and logs."""
 
     def startup(self):
         logger.info("Manager startup complete.")
 
     def register_routes(self) -> SiestaModule.ApiRoutes | None:
         return {
-            "namespaces": ("GET", self.api_namespaces),
-            "delete_namespace": ("DELETE", self.api_delete_namespace),
-            "log_metadata": ("GET", self.api_log_metadata),
-            "delete_log": ("DELETE", self.api_delete_log),
-            "tables": ("GET", self.api_tables),
-            "query": ("POST", self.api_query),
+            "namespaces": ("GET", self.api_namespaces, {"task": False, "response": NamespacesResponse}),
+            "delete_namespace": ("DELETE", self.api_delete_namespace, {"response": DeleteNamespaceResponse}),
+            "log_metadata": ("GET", self.api_log_metadata, {"response": LogMetadataResponse}),
+            "delete_log": ("DELETE", self.api_delete_log, {"response": DeleteLogResponse}),
+            "tables": ("GET", self.api_tables, {"task": False, "response": TablesResponse}),
+            "query": ("POST", self.api_query, {"response": AdHocQueryResponse}),
         }
 
     # ------------------------------------------------------------------
-    # API entry points
+    # API endpoints
     # ------------------------------------------------------------------
 
     def api_namespaces(self) -> Any:
@@ -64,8 +71,6 @@ class Manager(SiestaModule):
         (e.g. S3 buckets), their names, and the log names found under each one.
         """
         logger.info(f"{self.name} listing namespaces via API.")
-        self.siesta_config = get_system_config()
-        self.storage = get_storage_manager()
 
         namespaces = self.storage.list_namespaces()
         namespace_logs = {
@@ -94,8 +99,6 @@ class Manager(SiestaModule):
         - `storage_namespace` *(str)* - namespace to delete. **Required.**
         """
         logger.info(f"{self.name} deleting namespace '{storage_namespace}' via API.")
-        self.siesta_config = get_system_config()
-        self.storage = get_storage_manager()
 
         if storage_namespace not in self.storage.list_namespaces():
             raise ValueError(f"Namespace '{storage_namespace}' does not exist.")
@@ -123,8 +126,6 @@ class Manager(SiestaModule):
         - `include_indexed_pairs` *(bool, default: `false`)* - include the set of indexed activity pairs.
         """
         logger.info(f"{self.name} fetching metadata for '{log_name}' in '{storage_namespace}' via API.")
-        self.siesta_config = get_system_config()
-        self.storage = get_storage_manager()
 
         metadata = MetaData(storage_namespace=storage_namespace, log_name=log_name)
         metadata = self.storage.read_metadata_table(metadata)
@@ -156,14 +157,13 @@ class Manager(SiestaModule):
         - `storage_namespace` *(str, default: `"siesta"`)* - storage namespace.
         """
         logger.info(f"{self.name} deleting log '{log_name}' in '{storage_namespace}' via API.")
-        self.siesta_config = get_system_config()
-        self.storage = get_storage_manager()
 
-        if not self.storage.log_exists({"log_name": log_name, "storage_namespace": storage_namespace}):
+        if log_name not in self.storage.list_logs(storage_namespace):
             raise ValueError(f"Log '{log_name}' does not exist in namespace '{storage_namespace}'.")
 
         metadata = MetaData(storage_namespace=storage_namespace, log_name=log_name)
-        deleted = self.storage.delete_log(metadata)
+        with log_lock(storage_namespace, log_name):
+            deleted = self.storage.delete_log(metadata)
         return {"deleted": deleted, "log_name": log_name, "storage_namespace": storage_namespace}
 
     def api_tables(
@@ -178,8 +178,6 @@ class Manager(SiestaModule):
         - `storage_namespace` *(str, default: `"siesta"`)* - storage namespace.
         """
         logger.info(f"{self.name} listing tables for '{log_name}' in '{storage_namespace}' via API.")
-        self.siesta_config = get_system_config()
-        self.storage = get_storage_manager()
 
         metadata = MetaData(storage_namespace=storage_namespace, log_name=log_name)
         return {
@@ -215,9 +213,6 @@ class Manager(SiestaModule):
             f"{self.name} executing ad-hoc query on '{query_config.log_name}' "
             f"in '{query_config.storage_namespace}' via API."
         )
-        self.siesta_config = get_system_config()
-        self.storage = get_storage_manager()
-        spark = get_spark_session()
 
         sql_text = query_config.sql.strip()
         if not _READ_ONLY_SQL.match(sql_text):
@@ -225,6 +220,11 @@ class Manager(SiestaModule):
 
         metadata = MetaData(storage_namespace=query_config.storage_namespace, log_name=query_config.log_name)
 
+        with waiting_for(_views_lock):
+            return self._run_query(sql_text, metadata, query_config.row_limit)
+
+    def _run_query(self, sql_text: str, metadata: MetaData, row_limit: int) -> Any:
+        spark = get_spark_session()
         registered_tables = []
         for table_name in self.storage.list_tables(metadata):
             try:
@@ -234,7 +234,7 @@ class Manager(SiestaModule):
                 logger.warning(f"Skipping table '{table_name}' - could not register as view: {e}")
 
         try:
-            result_df = spark.sql(sql_text).limit(query_config.row_limit)
+            result_df = spark.sql(sql_text).limit(row_limit)
             rows = [json.loads(r) for r in result_df.toJSON().collect()]
         except Exception as e:
             logger.exception(f"Ad-hoc query failed: {e}")

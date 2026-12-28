@@ -1,6 +1,6 @@
 # Siesta all-in-one image (`balaktsis/siesta`)
 
-Siesta indexes, queries, mines and analyses event logs (CSV, XES) on
+Siesta indexes, queries, mines and analyses event logs (CSV, XES, JSON) on
 Apache Spark. This image runs the whole stack in **one container**:
 
 | Process | Port variable | Internal default |
@@ -55,9 +55,10 @@ then sit on the host's loopback, so their default ports must be free there.
 Example: index a CSV log, then query it:
 
 ```bash
-curl -X POST http://localhost:8000/indexing/run \
-  -F 'index_config={"log_name":"mylog","storage_namespace":"siesta","field_mappings":{"csv":{"trace_id":"trace_id","activity":"activity","start_timestamp":"timestamp"}}}' \
-  -F "log_file=@mylog.csv"
+curl -X POST http://localhost:8000/indexing/upload -F log_name=mylog -F log_file=@mylog.csv
+
+curl -X POST http://localhost:8000/indexing/run -H 'Content-Type: application/json' \
+  -d '{"log_name":"mylog","field_mappings":{"csv":{"trace_id":"trace_id","activity":"activity","start_timestamp":"timestamp"}}}'
 ```
 
 ## docker compose
@@ -68,6 +69,10 @@ curl -X POST http://localhost:8000/indexing/run \
 cp .env.example .env   # ports, passwords, Spark sizing
 docker compose up -d
 ```
+
+Besides the API, it runs the web UI ([siesta-ui](https://github.com/siesta-tool/siesta-ui)) on
+<http://localhost:3000>. The UI's server calls the API over the compose network, so it needs
+`SIESTA_API_PORT` set (as in `.env.example`) but no `SIESTA_CORS_ORIGINS`.
 
 ## Configuration
 
@@ -88,6 +93,9 @@ docker compose up -d
 | `SPARK_DRIVER_HOST` | unset | Address external executors use to reach the driver. When set, the driver binds to `0.0.0.0`. |
 | `SPARK_DRIVER_PORT` / `SPARK_BLOCKMANAGER_PORT` | unset (random) | Fixed driver ports, so they can be published. |
 | `SIESTA_CONFIG_OVERRIDE` | unset | Path to a mounted JSON file merged into the Siesta system config (e.g. `s3_region`, `kafka_bootstrap_servers`). `s3_access_key`, `s3_secret_key`, `api` and `spark_master` are managed by the container and ignored. |
+| `SIESTA_CORS_ORIGINS` | unset | Browser origins allowed to call the API from another origin, comma-separated, e.g. `http://localhost:5173` for siesta-ui; `*` allows any. Unset, browsers on other origins are refused. |
+| `SIESTA_UI_PORT` / `SIESTA_UI_IMAGE` | `3000` / `balaktsis/siesta-ui:latest` | Host port and image of the web UI service in `docker-compose.yml`. |
+| `SIESTA_ADMIN_TOKEN` | unset | When set, changing the configuration through `/system/update` needs it in the `X-Siesta-Admin-Token` header. The keys managed by the container are locked there too. Changes are kept in `/data/output/system/overrides.json`. |
 
 Rough memory need with the defaults: about 5 GB in local mode (4g driver + ~1g other); with
 `embedded`, 4g driver + 8g worker + 2g daemons + ~1g other, about 15 GB.

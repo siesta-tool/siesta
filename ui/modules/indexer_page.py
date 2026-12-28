@@ -1,7 +1,5 @@
 """Indexer module page."""
 
-import json
-
 import streamlit as st
 
 from common import api_post, format_response
@@ -212,7 +210,8 @@ def render(base_url: str) -> None:
         index_config = {
             "log_name": log_name,
             "storage_namespace": storage_namespace,
-            "clear_existing": clear_existing,
+            # For a file, the log is cleared when the file is uploaded
+            "clear_existing": clear_existing and enable_streaming,
             "enable_streaming": enable_streaming,
             "kafka_topic": kafka_topic,
             "lookback": lookback,
@@ -222,12 +221,17 @@ def render(base_url: str) -> None:
             "composite_separator": composite_separator or "::",
             "output_path": f"output/{log_name}",
         }
-        files = None
-        if log_file is not None:
-            files = {"log_file": (log_file.name, log_file.getvalue())}
-
-        with st.spinner("Running indexer..."):
-            response = api_post("indexing/run", base_url, payload={"index_config": json.dumps(index_config)}, files=files)
+        response = None
+        if log_file is not None and not enable_streaming:
+            with st.spinner("Uploading file..."):
+                response = api_post(
+                    "indexing/upload", base_url,
+                    payload={"log_name": log_name, "storage_namespace": storage_namespace, "clear_existing": clear_existing},
+                    files={"log_file": (log_file.name, log_file.getvalue())},
+                )
+        if response is None or response.get("code") == 200:
+            with st.spinner("Running indexer..."):
+                response = api_post("indexing/run", base_url, payload=index_config)
 
         st.session_state.indexer_running = False
         _display_response(response)
@@ -235,6 +239,7 @@ def render(base_url: str) -> None:
     with st.expander("Need help?"):
         st.markdown(
             "- Use `Enable streaming` when ingesting events from Kafka.\n"
-            "- `Clear existing index` deletes the old index before writing new data.\n"
+            "- Without a file, the indexer adds the files that were uploaded earlier and are not indexed yet.\n"
+            "- `Clear existing index` deletes everything stored for the log, including earlier files, before writing new data.\n"
             "- `Field mappings` are now configured as individual form fields for each supported format."
         )

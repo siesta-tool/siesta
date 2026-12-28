@@ -38,9 +38,13 @@ until curl -fsS "http://localhost:$PORT/health" >/dev/null 2>&1; do
 done
 echo "API healthy after $(( $(date +%s) - start ))s"
 
-out=$(curl -sS -X POST "http://localhost:$PORT/indexing/run" \
-    -F 'index_config={"log_name":"smoke","storage_namespace":"siesta","field_mappings":{"csv":{"trace_id":"trace_id","activity":"activity","position":"position","start_timestamp":"timestamp"}},"trace_level_fields":["trace_id"],"timestamp_fields":["start_timestamp"]}' \
-    -F "log_file=@datasets/test.csv")
+out=$(curl -sS -X POST "http://localhost:$PORT/indexing/upload" \
+    -F log_name=smoke -F log_file=@datasets/test.csv)
+echo "upload: $out"
+grep -q '"code":200' <<<"$out" || fail "upload failed"
+
+out=$(curl -sS -X POST "http://localhost:$PORT/indexing/run" -H 'Content-Type: application/json' \
+    -d '{"log_name":"smoke","storage_namespace":"siesta","field_mappings":{"csv":{"trace_id":"trace_id","activity":"activity","position":"position","start_timestamp":"timestamp"}},"trace_level_fields":["trace_id"],"timestamp_fields":["start_timestamp"]}')
 echo "index:  $out"
 grep -q '"code":200' <<<"$out" || fail "indexing failed"
 

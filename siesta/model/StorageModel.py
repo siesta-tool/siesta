@@ -1,8 +1,18 @@
+"""Storage model: the metadata of a log, including the locations of its tables, and the row
+types of the stored tables and constraints.
+"""
 from pyspark.sql.types import StructType, StructField, StringType, IntegerType
 from . import DataModel
 import xxhash
 
 class MetaData:
+    """Identity, statistics and table locations of a log.
+
+    A log is identified by its storage namespace and name. The statistics (counts and
+    timestamps) are those stored in the metadata table and are set by
+    ``StorageManager.read_metadata_table``.
+    """
+
     log_name: str
     storage_namespace: str
     storage_type: str
@@ -16,7 +26,7 @@ class MetaData:
     last_timestamp: int
     last_mined_timestamp: int
 
-    # S3 Table paths
+    # Locations of the tables of the log in S3.
     @property
     def s3_pairs_index(self) -> str:
         return f"s3a://{self.storage_namespace}/{self.log_name}/pairs_index"
@@ -60,7 +70,8 @@ class MetaData:
     def s3_all_activity_pairs(self) -> str:
         return self.s3_mining + "all_activity_pairs"
     
-    # Table paths for Storage Managers (extend for more compatibility)
+    # Locations used by the storage managers. Each property returns the location for the
+    # configured storage type, or an empty string if the type is not supported.
     @property
     def pairs_index_path(self) -> str:
         return self.s3_pairs_index if self.storage_type == "s3" else ""
@@ -106,37 +117,17 @@ class MetaData:
     @property
     def all_activity_pairs_path(self) -> str:
         return self.s3_all_activity_pairs if self.storage_type == "s3" else ""
-    @property
-    def active_pairs_table_path(self) -> str:
-        return self.s3_active_pairs_table if self.storage_type == "s3" else ""
-    @property
-    def last_checked_table_path(self) -> str:
-        return self.s3_last_checked_table if self.storage_type == "s3" else ""
-    @property
-    def mining_path(self) -> str:
-        return self.s3_mining if self.storage_type == "s3" else ""
-    @property
-    def positional_constraints_path(self) -> str:
-        return self.s3_positional_constraints if self.storage_type == "s3" else ""
-    @property
-    def existential_constraints_path(self) -> str:
-        return self.s3_existential_constraints if self.storage_type == "s3" else ""
-    @property
-    def ordered_constraints_path(self) -> str:
-        return self.s3_ordered_constraints if self.storage_type == "s3" else ""
-    @property
-    def unordered_constraints_path(self) -> str:
-        return self.s3_mining + "unordered.parquet" if self.storage_type == "s3" else ""
 
 
     def __init__(self, storage_namespace: str = "siesta", storage_type: str = "s3", log_name: str = "default_log"):
+        """Identify a log; the statistics are left unset."""
         self.storage_namespace = storage_namespace
         self.log_name = log_name
         self.storage_type = storage_type
 
     @staticmethod
     def get_schema() -> StructType:
-        """Return the Spark schema for MetaData serialization."""
+        """Return the Spark schema of the metadata table."""
         return StructType([
             StructField("log_name", StringType(), False),
             StructField("storage_namespace", StringType(), False),
@@ -149,6 +140,7 @@ class MetaData:
         ])
 
     def to_dict(self) -> dict:
+        """Return the row of the metadata table; unset counters are 0 and unset timestamps None."""
         return {
             "log_name": self.log_name,
             "storage_namespace": self.storage_namespace,
@@ -165,6 +157,8 @@ class MetaData:
 
 
 class IndexTableEntry(DataModel.EventPair):
+    """An entry of the pairs index."""
+
     def to_dict(self) -> dict:
         return super().to_dict()
     # @property
@@ -174,9 +168,11 @@ class IndexTableEntry(DataModel.EventPair):
     #     return self.source.trace_id
 
 class SequenceTableEntry(DataModel.Event):
+    """An entry of the sequence table."""
+
     @staticmethod
     def get_schema() -> StructType:
-        """Return the Spark schema for SequenceTableEntry serialization."""
+        """Return the Spark schema of the sequence table, which is that of ``Event``."""
         return DataModel.Event.get_schema()
     
     def to_dict(self) -> dict:
@@ -184,6 +180,11 @@ class SequenceTableEntry(DataModel.Event):
 
 
 class ConstraintEntry:
+    """A row of the stored Declare constraints: one constraint satisfied in one trace.
+
+    ``target`` is set only for binary templates and ``occurrences`` only for existential ones.
+    """
+
     template: str
     source: str
     trace_id: str
@@ -200,6 +201,7 @@ class ConstraintEntry:
         self.occurrences = None
 
     def to_dict(self) -> dict:
+        """Return the entry as a dictionary."""
         return {
             "template": self.template,
             "source": self.source,
@@ -210,6 +212,7 @@ class ConstraintEntry:
     
     @staticmethod
     def get_schema() -> StructType:
+        """Return the Spark schema of the stored constraint files."""
         return StructType([
             StructField("template", StringType(), False),
             StructField("source", StringType(), False),
@@ -219,8 +222,6 @@ class ConstraintEntry:
         ])
 
 def hash_str(string: str) -> int:
-    """
-    Generate a consistent, deterministic 128-bit integer hash for a given string.
-    """
+    """Return a deterministic 128-bit integer hash (xxHash128) of the UTF-8 encoding of a string."""
     hash_bytes = xxhash.xxh128(string.encode('utf-8')).digest()
     return int.from_bytes(hash_bytes, byteorder='big')

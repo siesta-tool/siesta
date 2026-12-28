@@ -1,9 +1,11 @@
 """
-Tests for the new bottleneck-detection capability (siesta.modules.analyser.bottlenecks).
+Tests for bottleneck detection (``siesta.modules.analyser.bottlenecks``).
 
-Uses a small hand-crafted in-memory DataFrame (via the Spark session from the
-siesta_app fixture) rather than a preprocessed/S3 log, so exact durations and
-frequencies are fully under test control.
+The tests construct small in-memory DataFrames with the Spark session of the
+``siesta_app`` fixture instead of reading a preprocessed log from S3, so that the
+exact durations and frequencies are determined by the test.
+
+Requires MinIO at localhost:9000, because the ``siesta_app`` fixture is skipped otherwise.
 """
 import pytest
 
@@ -14,9 +16,11 @@ pytestmark = pytest.mark.usefixtures("siesta_app")
 
 
 def _event(trace_id, activity, position, start_timestamp, attributes=None):
-    # Plain dict, not pyspark.sql.Row: Row(**kwargs) + an explicit schema matches
-    # by keyword-insertion POSITION, not by name, and silently scrambles columns
-    # whose order differs from the schema. Dicts match by key name reliably.
+    """Return an event row as a dictionary that conforms to ``Event.get_schema()``."""
+    # A dictionary is used instead of pyspark.sql.Row: a Row built from keyword
+    # arguments is matched to an explicit schema by position rather than by name,
+    # which silently swaps columns whose order differs from the schema.
+    # Dictionaries are matched by key.
     return {
         "trace_id": trace_id, "activity": activity, "position": position,
         "start_timestamp": start_timestamp, "attributes": attributes or {},
@@ -24,21 +28,23 @@ def _event(trace_id, activity, position, start_timestamp, attributes=None):
 
 
 def _df(spark, rows):
+    """Return a DataFrame of the given event rows with the event schema."""
     return spark.createDataFrame(rows, schema=Event.get_schema())
 
 
 def _make_events(spark):
     """
-    3 traces sharing the same two-step pattern A -> B -> C, plus one rare pair:
+    Return an event log of three traces A -> B -> C and one trace A -> D:
 
       trace_1: A(t=0) -> B(t=10s)  -> C(t=1810s)   [B->C: 1800s, slow]
       trace_2: A(t=0) -> B(t=10s)  -> C(t=1810s)   [B->C: 1800s, slow]
       trace_3: A(t=0) -> B(t=10s)  -> C(t=1810s)   [B->C: 1800s, slow]
       trace_4: A(t=0) -> D(t=3600s)                [A->D: 3600s, slower but rare]
 
-    B->C is slow AND frequent (occurs 3x) -> should have the highest impact_score.
-    A->D is slower but occurs only once -> lower impact_score despite the longer
-    single duration, since impact_score = avg_duration_sec * occurrence_count.
+    B->C is both slow and frequent (three occurrences) and is therefore expected to
+    have the highest impact_score. A->D is slower but occurs only once, so its
+    impact_score is lower despite the longer duration, because
+    impact_score = avg_duration_sec * occurrence_count.
     """
     rows = []
     for i in range(1, 4):
@@ -56,6 +62,7 @@ def _make_events(spark):
 
 
 def _get_spark(siesta_app):
+    """Return the Spark session; the ``siesta_app`` argument ensures that it is initialised."""
     from siesta.core.sparkManager import get_spark_session
     return get_spark_session()
 
@@ -79,7 +86,7 @@ class TestComputeBottlenecks:
 
         # impact_score = avg_duration_sec * occurrence_count:
         #   B->C: 1800 * 3 = 5400   A->D: 3600 * 1 = 3600
-        # B->C should rank above A->D despite A->D's single instance being slower.
+        # B->C therefore ranks above A->D, although the single A->D instance is slower.
         assert result[("B", "C")]["impact_score"] == pytest.approx(5400.0)
         assert result[("A", "D")]["impact_score"] == pytest.approx(3600.0)
         assert result[("B", "C")]["impact_score"] > result[("A", "D")]["impact_score"]
@@ -101,10 +108,11 @@ class TestComputeBottlenecks:
         assert (rows[0]["source"], rows[0]["target"]) == ("B", "C")
 
     def test_zscore_flags_extreme_outlier(self, siesta_app):
-        """A population of 6 pair-level average durations - 5 clustered close
-        together (100-120s) plus 1 clear outlier (10000s) - should flag only the
-        outlier at the default zscore_threshold, and its z-score should dwarf
-        every other pair's.
+        """Only an extreme outlier is flagged at the default z-score threshold.
+
+        Of six pair-level average durations, five are clustered (100-120 s) and one
+        is an outlier (10000 s). Only the outlier is flagged, and its z-score exceeds
+        that of every other pair.
         """
         spark = _get_spark(siesta_app)
         normal_durations = [100, 105, 110, 115, 120]
@@ -112,11 +120,11 @@ class TestComputeBottlenecks:
         for i, dur in enumerate(normal_durations):
             trace = f"norm_{i}"
             rows += [_event(trace, f"P{i}", 0, 0), _event(trace, f"Q{i}", 1, dur)]
-        # Clear outlier: 10000s, ~90x the largest normal duration.
+        # The outlier duration of 10000 s is approximately 83 times the largest regular duration.
         rows += [_event("outlier", "X", 0, 0), _event("outlier", "Y", 1, 10000)]
         events_df = _df(spark, rows)
 
-        result = compute_bottlenecks(events_df, trace_count=6).collect()  # default zscore_threshold=3.5
+        result = compute_bottlenecks(events_df, trace_count=6).collect()  # Default zscore_threshold of 3.5.
         by_pair = {(r["source"], r["target"]): r for r in result}
 
         assert by_pair[("X", "Y")]["flagged"] is True

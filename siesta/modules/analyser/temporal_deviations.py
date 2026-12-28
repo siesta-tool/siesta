@@ -1,14 +1,13 @@
-"""
-Temporal deviation analysis - duration-based discriminating rules between groups
-of traces.
+"""Discover duration-based rules that discriminate between two groups of traces.
 
-Generalizes ngrams.py's discriminative statistics (balance / confidence / support
-between a label-1 and label-0 group of traces) from "does this n-gram occur" to
-"is the time gap between two activities below some threshold". For example: in a
-bank scenario, this can reveal that applications where a manual review and a
-credit reassessment occur within five minutes of each other are significantly
-more likely to be rejected - a duration-conditioned pattern standard sequence-only
-comparison (ngrams) cannot express.
+The discriminative statistics of ``ngrams.py`` (balance, confidence and support
+between the traces labelled 1 and those labelled 0) are generalised from the
+condition "the n-gram occurs" to the condition "the time gap between two
+activities does not exceed a threshold". In a banking scenario, for example, the
+analysis can reveal that applications in which a manual review and a credit
+reassessment occur within five minutes of each other are significantly more
+likely to be rejected. A purely sequence-based comparison, such as the n-gram
+analysis, cannot express such a duration-conditioned pattern.
 """
 from pyspark.sql import DataFrame, functions as F
 from pyspark.sql.window import Window
@@ -28,9 +27,12 @@ def _resolve_candidate_pairs(
     activity_pairs: Optional[list],
     max_auto_pairs: int,
 ) -> list[tuple[str, str]]:
-    """Explicit (source, target) pairs if given; otherwise auto-derive from the
-    top max_auto_pairs most-frequent directly-follows pairs, to keep the cost of
-    the self-join in _compute_gaps predictable regardless of alphabet size.
+    """Return the candidate (source, target) pairs of the analysis.
+
+    The explicit pairs are returned if given. Otherwise the ``max_auto_pairs``
+    directly-follows pairs with the highest support are selected, which keeps the cost
+    of the self-join in ``_compute_gaps`` predictable regardless of the number of
+    distinct activities.
     """
     if activity_pairs:
         return [tuple(p) for p in activity_pairs]
@@ -53,19 +55,26 @@ def _resolve_candidate_pairs(
 
 
 def _compute_gaps(events_df: DataFrame, candidate_pairs: list[tuple[str, str]]) -> DataFrame:
-    """Minimum time gap (seconds) between an occurrence of `source` and a LATER
-    occurrence of `target` within the same trace, per candidate (source, target)
-    pair. Not restricted to directly-following/adjacent activities - matches the
-    "occur within N minutes of each other" framing, which has no adjacency
-    requirement.
+    """Compute, per trace and candidate pair, the minimum gap from source to a later target.
 
-    Implemented as a self-join bounded by the (small, broadcast) candidate-pairs
-    list, not O(alphabet^2). Known scaling caveat: a trace with many repeated
-    occurrences of a candidate source/target activity produces local join fan-out
-    bounded by (occurrences_of_source_in_trace * occurrences_of_target_in_trace)
-    within that trace - acceptable for typical logs, not mitigated further here.
+    The gap is measured in seconds between an occurrence of the source activity and an
+    occurrence of the target activity at a later position in the same trace. The two
+    activities need not be adjacent, in line with the condition "occur within N minutes
+    of each other", which imposes no adjacency requirement.
 
-    Returns a DataFrame with columns (trace_id, source_act, target_act, gap_sec).
+    The computation is a self-join restricted by the small, broadcast list of candidate
+    pairs, rather than over all O(|activities|^2) pairs. Within a trace with many
+    repeated occurrences of a candidate source or target activity, the join produces up
+    to (occurrences of the source in the trace) * (occurrences of the target in the
+    trace) rows. This is acceptable for typical logs and is not mitigated further.
+
+    Args:
+        events_df: Event DataFrame with columns trace_id, activity, position and
+            start_timestamp.
+        candidate_pairs: The (source, target) activity pairs to evaluate.
+
+    Returns:
+        DataFrame with columns (trace_id, source_act, target_act, gap_sec).
     """
     sources = sorted({p[0] for p in candidate_pairs})
     targets = sorted({p[1] for p in candidate_pairs})
@@ -111,38 +120,42 @@ def compute_temporal_deviations(
     min_group_size: int = 5,
     top_k_per_pair: Optional[int] = None,
 ) -> DataFrame:
-    """Discovers duration-based discriminating rules of the form
-    "gap(source -> target) <= threshold_sec" between two trace groups.
+    """Discover duration-based rules that discriminate between two groups of traces.
+
+    Each rule has the form "gap(source -> target) <= threshold_sec". The candidate
+    thresholds of each pair are the deciles of its gap distribution.
 
     Args:
-        events_df: Sequence table DataFrame (activity, trace_id, position,
-                   start_timestamp, attributes).
-        trace_labels: DataFrame(trace_id, label) with label in {0, 1} - see
-                      trace_labels.resolve_trace_labels.
-        trace_count: Total number of distinct traces (used to auto-derive
-                     candidate pairs when activity_pairs is not given).
-        activity_pairs: Optional explicit list of [source, target] pairs to
-                        check. None = auto-derive top max_auto_pairs frequent
-                        pairs.
-        max_auto_pairs: Upper bound on auto-derived candidate pairs.
-        min_group_size: Minimum (count_1 + count_0) required to keep a
-                        (pair, threshold) result - same role as
-                        attribute_deviations.py's min_group_size.
-        top_k_per_pair: Keep only the k best (by |balance|) thresholds per
-                        (source, target) pair. None = keep all decile candidates.
+        events_df: Sequence table DataFrame with columns activity, trace_id, position,
+            start_timestamp and attributes.
+        trace_labels: DataFrame with columns (trace_id, label), where label is 0 or 1;
+            see ``trace_labels.resolve_trace_labels``.
+        trace_count: Total number of distinct traces, used to derive the candidate pairs
+            when ``activity_pairs`` is not given.
+        activity_pairs: Optional explicit list of [source, target] pairs to evaluate. If
+            ``None``, the ``max_auto_pairs`` most frequent directly-follows pairs are used.
+        max_auto_pairs: Maximum number of automatically derived candidate pairs.
+        min_group_size: Minimum value of ``count_1 + count_0`` for a (pair, threshold)
+            result to be kept; it has the same role as ``min_group_size`` in
+            ``attribute_deviations.py``.
+        top_k_per_pair: Number of thresholds with the highest ``|balance|`` to keep per
+            (source, target) pair; ``None`` keeps all decile thresholds.
 
     Returns:
-        Spark DataFrame with columns: source, target, threshold_sec, count_1,
-        count_0, balance, confidence_1, confidence_0, support_1, support_0,
-        support, direction, rule. Ordered by |balance| desc. Statistics use the
-        exact formulas from ngrams.py's discover_ngrams, with "n-gram present"
+        DataFrame with columns source, target, threshold_sec, count_1, count_0, balance,
+        confidence_1, confidence_0, support_1, support_0, support, direction and rule,
+        ordered by ``|balance|`` in descending order. The statistics use the same
+        formulas as ``ngrams.discover_ngrams``, with the condition "the n-gram occurs"
         replaced by "gap <= threshold":
+
           balance      = (count_1/total_1) - (count_0/total_0)        in [-1, 1]
           confidence_1 = count_1 / (count_1 + count_0)                 P(label_1 | gap<=t)
           confidence_0 = count_0 / (count_1 + count_0)                 P(label_0 | gap<=t)
           support_1    = count_1 / total_1
           support_0    = count_0 / total_0
           support      = (count_1 + count_0) / (total_1 + total_0)
+
+        If a label has no traces, its total is taken as 1 to avoid division by zero.
     """
     candidate_pairs = _resolve_candidate_pairs(events_df, trace_count, activity_pairs, max_auto_pairs)
     if not candidate_pairs:
@@ -202,7 +215,6 @@ def compute_temporal_deviations(
         )
         .withColumnRenamed("source_act", "source")
         .withColumnRenamed("target_act", "target")
-        .orderBy(F.abs(F.col("balance")).desc())
     )
 
     if top_k_per_pair is not None:
@@ -214,4 +226,5 @@ def compute_temporal_deviations(
             .drop("_rank")
         )
 
-    return result
+    # The window function repartitions the rows, so the result is sorted only after it.
+    return result.orderBy(F.abs(F.col("balance")).desc())
