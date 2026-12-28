@@ -8,7 +8,7 @@
 <marker id="green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#82b366"/></marker>
 <marker id="yellow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#d6b656"/></marker>
 </defs>
-<rect width="1390" height="1024" fill="#ffffff"/>
+<rect width="1390" height="1144" fill="#ffffff"/>
 
 <!-- Title -->
 <text x="20" y="34" font-size="20" text-anchor="start" xml:space="preserve"><tspan font-weight="bold">Siesta architecture</tspan></text>
