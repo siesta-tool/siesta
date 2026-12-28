@@ -15,17 +15,24 @@ logger = logging.getLogger("siesta.test.tasklogs")
 
 @pytest.fixture
 def manager(tmp_path, monkeypatch):
-    """A task manager in tmp_path, with task-aware logging, both undone at teardown."""
+    """A task manager in tmp_path, with task-aware logging.
+
+    Logging is configured once per process; if the application was started earlier in the test
+    session, it is configured already. Otherwise it is configured here and undone at teardown.
+    """
     monkeypatch.setattr(TaskManager, "_manager", None)
     manager = TaskManager.startup({"task_dir": str(tmp_path / "tasks"), "task_history": 2})
+    if taskLogs._configured:
+        yield manager
+        return
     factory, root = logging.getLogRecordFactory(), logging.getLogger()
     handlers, level = list(root.handlers), root.level
-    monkeypatch.setattr(taskLogs, "_configured", False)
     taskLogs.configure()
     yield manager
     logging.setLogRecordFactory(factory)
     root.handlers[:] = handlers
     root.setLevel(level)
+    taskLogs._configured = False
 
 
 def run(manager, func):
@@ -84,6 +91,19 @@ def test_threads_bound_to_a_task_log_to_it(manager):
 
     pid = run(manager, work)
     assert [l["message"] for l in manager.read_log(pid)["lines"]] == ["from a bound worker"]
+
+
+def test_configuring_again_adds_no_handler(manager):
+    factory = logging.getLogRecordFactory()
+    taskLogs._configured = False
+    try:
+        taskLogs.configure()
+    finally:
+        logging.setLogRecordFactory(factory)  # Undo the second wrapping of the factory.
+        taskLogs._configured = True
+    assert sum(isinstance(h, taskLogs.TaskLogHandler) for h in logging.getLogger().handlers) == 1
+    pid = run(manager, lambda: logger.info("once"))
+    assert [l["message"] for l in manager.read_log(pid)["lines"]] == ["once"]
 
 
 def test_records_carry_the_task(manager):

@@ -46,7 +46,9 @@ def configure(level: int = logging.INFO) -> None:
 
     logging.setLogRecordFactory(task_record)
     logging.basicConfig(level=level, format=CONSOLE_FORMAT)
-    logging.getLogger().addHandler(TaskLogHandler())
+    root = logging.getLogger()
+    if not any(isinstance(handler, TaskLogHandler) for handler in root.handlers):
+        root.addHandler(TaskLogHandler())
 
 
 class TaskLogHandler(logging.Handler):
