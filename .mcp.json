@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "siesta": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["siesta-mcp"],
+      "env": {
+        "SIESTA_URL": "${SIESTA_URL:-http://localhost:8000}",
+        "SIESTA_MCP_TOOLSETS": "${SIESTA_MCP_TOOLSETS:-core,ingest,pipelines}"
+      }
+    }
+  }
+}

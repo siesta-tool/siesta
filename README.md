@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="ui/siesta-tool-logo.png" alt="Siesta" width="320">
+  <img src="siesta-logo.png" alt="Siesta" width="320">
 </p>
 
 <p align="center">
@@ -17,6 +17,7 @@
   <a href="https://siesta-tool.github.io">Documentation</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#usage">Usage</a> ·
+  <a href="#use-with-ai-agents-mcp">AI agents (MCP)</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#development">Development</a>
 </p>
@@ -36,7 +37,8 @@ those three fields, and Siesta builds indexes that every later request reuses.
   if the connection drops. Tasks can be listed and cancelled.
 
 It runs on Apache Spark and S3-compatible storage, on one machine or a cluster, and is used
-through a REST API, a command line or the web UI, [siesta-ui](https://github.com/siesta-tool/siesta-ui).
+through a REST API, a command line, the web UI, [siesta-ui](https://github.com/siesta-tool/siesta-ui),
+or by LLM agents through its [MCP server](#use-with-ai-agents-mcp).
 
 ## Quick start
 
@@ -398,6 +400,38 @@ A few points:
 
 On the command line, `python main.py pipelines --pipelines_config watch.json` runs a definition once.
 
+## Use with AI agents (MCP)
+
+[siesta-mcp](https://github.com/siesta-tool/siesta-mcp) is a [Model Context Protocol](https://modelcontextprotocol.io) server
+for Siesta. With it, Claude, Cursor, VS Code and other MCP clients can index logs, query
+patterns, mine rules, find bottlenecks and deviations, draw process models and set up pipelines.
+It is a small client of the REST API, with no Spark and no Java, so it runs anywhere next to a
+running Siesta. It lives in its own repository and is released to PyPI, Docker Hub, the MCP
+Registry and as a Claude Desktop extension.
+
+```bash
+# Claude Code, in a clone of this repository: .mcp.json already declares it. Elsewhere:
+claude mcp add siesta -e SIESTA_URL=http://localhost:8000 -- uvx siesta-mcp
+
+# Any client, over Streamable HTTP at http://localhost:8001/mcp
+docker compose up -d siesta-api siesta-mcp
+```
+
+Then ask, for example: *"In the orders log, which orders were shipped without being packed, and
+what slows the others down?"*
+
+The agent gets about 30 tools, designed around questions rather than endpoints:
+
+- `siesta_describe_log` lists the exact activity names and attributes.
+- `siesta_detect_pattern` takes SeQL patterns.
+- `siesta_find_bottlenecks` and `siesta_mine_constraints` cover performance and rules.
+
+It also gets guides as resources (`siesta://guide`, `siesta://guide/patterns`) and workflow
+prompts. Destructive tools are off unless you enable the `admin` toolset, and `--read-only`
+leaves only the tools that change nothing. Long requests report progress, and they return a pid
+to follow if they outlast the call. Results are kept small enough for an agent's context. See
+[its README](https://github.com/siesta-tool/siesta-mcp#readme) for client setup, configuration and security.
+
 ## How requests work
 
 Index a log once. Every other request names that log and reads its stored tables, not the
@@ -457,7 +491,8 @@ they do not depend on each other. The watchdog, a thread of the API process, sta
 their schedules, when events are indexed, or when another pipeline finishes.
 
 The web UI, [siesta-ui](https://github.com/siesta-tool/siesta-ui), is a separate client of the API,
-built against [openapi.json](openapi.json) (see [The API contract](#the-api-contract)).
+built against [openapi.json](openapi.json) (see [The API contract](#the-api-contract)). So is the
+MCP server, [siesta-mcp](https://github.com/siesta-tool/siesta-mcp): its tests check every field it sends against that document.
 
 The system manager ([siesta/core/systemManager.py](siesta/core/systemManager.py)) owns the system
 configuration and what is built from it: the file manager, the task manager, the Spark session and
@@ -678,7 +713,6 @@ config/               sample configurations
 datasets/             small sample logs
 tests/                test suite
 openapi.json          the published API contract (generated)
-ui/                   the older Streamlit front end (the web UI is siesta-ui, in its own repository)
 ```
 
 ### Add a module
@@ -728,7 +762,7 @@ New endpoints change the API contract: see [The API contract](#the-api-contract)
 
 ### The API contract
 
-Clients such as siesta-ui are built against
+Clients such as siesta-ui and siesta-mcp are built against
 [openapi.json](openapi.json), generated from the routes and the response models in
 [siesta/api/contract.py](siesta/api/contract.py). It has its own semantic version, `API_VERSION`,
 independent of the image version. Every response carries it in the `X-Siesta-API-Version`

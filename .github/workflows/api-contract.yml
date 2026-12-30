@@ -47,6 +47,16 @@ jobs:
       - name: Contract tests
         run: python -m pytest tests/test_api_contract.py -q
 
+      # The latest release of the MCP server (github.com/siesta-tool/siesta-mcp) against this
+      # API's router and task manager, so that a change that breaks it fails here.
+      - name: The MCP server works with this API
+        run: |
+          if ! python -m pip install --upgrade siesta-mcp; then
+            echo "::warning::siesta-mcp is not on PyPI yet; skipped."
+            exit 0
+          fi
+          python -m pytest tests/test_mcp_server.py -q
+
       - name: Version and breaking changes since the base
         env:
           BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
