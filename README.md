@@ -802,7 +802,19 @@ version differs from its own.
 
 The [API contract workflow](.github/workflows/api-contract.yml) fails a pull request if
 `openapi.json` is stale, if the contract changed without a new version, or if a breaking change
-(detected with oasdiff) comes without a new major version.
+(detected with oasdiff) comes without a new major version. It also runs the latest release of
+[siesta-mcp](https://github.com/siesta-tool/siesta-mcp) from PyPI against the pull request.
+
+**Siesta releases and siesta-mcp releases.** The two projects are released separately, with their
+own versions. A Siesta release affects siesta-mcp only through `API_VERSION`:
+
+- A Siesta release with no API change, or a patch change, needs no siesta-mcp release.
+- A Siesta release with a minor change needs no siesta-mcp release either. A later siesta-mcp
+  release may let agents use the addition.
+- A Siesta release with a major change needs a siesta-mcp release first, one that accepts the new
+  major version. Until that siesta-mcp release exists, this workflow fails the Siesta pull
+  request. The order of the two releases is described in
+  [siesta-mcp's CONTRIBUTING.md](https://github.com/siesta-tool/siesta-mcp/blob/main/CONTRIBUTING.md#keeping-up-with-siestas-api).
 
 ### Add a storage backend
 
